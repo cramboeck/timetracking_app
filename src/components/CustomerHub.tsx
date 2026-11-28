@@ -81,6 +81,7 @@ import { CustomerLicenses } from './CustomerLicenses';
 import { AssetsView } from './assets/AssetsView';
 import { CustomerNotesCard } from './CustomerNotesCard';
 import { InteractionDetailDialog } from './InteractionDetailDialog';
+import { ContactEditDialog } from './ContactEditDialog';
 
 // ============================================
 // Types
@@ -585,6 +586,7 @@ const OverviewTab: React.FC<OverviewTabProps> = ({
 interface ContactsTabProps {
   contacts: CRMContact[];
   onAddContact: () => void;
+  onManagePortal: () => void;
   onEditContact: (contact: CRMContact) => void;
   onEnablePortalAccess: (contact: CRMContact) => void;
 }
@@ -592,6 +594,7 @@ interface ContactsTabProps {
 const ContactsTab: React.FC<ContactsTabProps> = ({
   contacts,
   onAddContact,
+  onManagePortal,
   onEditContact,
   onEnablePortalAccess,
 }) => {
@@ -615,13 +618,18 @@ const ContactsTab: React.FC<ContactsTabProps> = ({
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-2">
         <h3 className="font-semibold text-gray-900 dark:text-white">
           {contacts.length} Ansprechpartner
         </h3>
-        <Button onClick={onAddContact} variant="primary" size="sm" icon={<Plus size={16} />}>
-          Kontakt hinzufügen
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={onManagePortal} variant="secondary" size="sm">
+            Portal-Zugänge
+          </Button>
+          <Button onClick={onAddContact} variant="primary" size="sm" icon={<Plus size={16} />}>
+            Kontakt hinzufügen
+          </Button>
+        </div>
       </div>
 
       {contacts.length === 0 ? (
@@ -1258,6 +1266,8 @@ export const CustomerHub: React.FC<CustomerHubProps> = ({
   const [contacts, setContacts] = useState<CRMContact[]>([]);
   const [interactions, setInteractions] = useState<Interaction[]>([]);
   const [detailInteraction, setDetailInteraction] = useState<Interaction | null>(null);
+  // undefined = zu, null = neuer Kontakt, sonst Bearbeiten
+  const [editContact, setEditContact] = useState<CRMContact | null | undefined>(undefined);
   const [tickets, setTickets] = useState<TicketType[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
@@ -1461,7 +1471,7 @@ export const CustomerHub: React.FC<CustomerHubProps> = ({
 
   // Quick action handlers
   const handleAddContact = () => {
-    setShowContactsModal(true);
+    setEditContact(null);
   };
 
   const handleAddInteraction = () => {
@@ -1772,7 +1782,8 @@ export const CustomerHub: React.FC<CustomerHubProps> = ({
                   <ContactsTab
                     contacts={contacts}
                     onAddContact={handleAddContact}
-                    onEditContact={(contact) => console.log('Edit contact:', contact.id)}
+                    onManagePortal={() => setShowContactsModal(true)}
+                    onEditContact={(contact) => setEditContact(contact)}
                     onEnablePortalAccess={handleEnablePortalAccess}
                   />
                 )}
@@ -1851,6 +1862,16 @@ export const CustomerHub: React.FC<CustomerHubProps> = ({
               loadCustomerData(selectedCustomerId);
             }
           }}
+        />
+      )}
+
+      {selectedCustomer && (
+        <ContactEditDialog
+          isOpen={editContact !== undefined}
+          customerId={selectedCustomer.id}
+          contact={editContact ?? null}
+          onClose={() => setEditContact(undefined)}
+          onSaved={() => { if (selectedCustomerId) loadCustomerData(selectedCustomerId); }}
         />
       )}
 

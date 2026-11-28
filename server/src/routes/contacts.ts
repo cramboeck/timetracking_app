@@ -25,6 +25,9 @@ router.use(authenticateToken);
 // Ein `cc.*` lieferte die früher an jedes Org-Mitglied aus — diese Felder
 // dürfen NIEMALS in einer Response landen (nur die internen Queries im
 // portal-access-Flow lesen password_hash, geben es aber nicht zurück).
+// Für RETURNING (ohne Tabellen-Alias) — nie password_hash/mfa_secret/Reset-Token zurückgeben
+const CONTACT_RETURNING_COLUMNS = () => CONTACT_PUBLIC_COLUMNS.replace(/cc\./g, '');
+
 const CONTACT_PUBLIC_COLUMNS = `
   cc.id, cc.organization_id, cc.customer_id, cc.first_name, cc.last_name,
   cc.email, cc.phone, cc.mobile, cc.job_title, cc.department, cc.role,
@@ -283,7 +286,7 @@ router.post('/', attachOrganization, requireOrgRole('member'), validate(createCo
         job_title, department, role, is_primary, preferred_contact_method,
         notify_on_ticket_update, notify_on_maintenance, linkedin_url, notes
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-      RETURNING *
+      RETURNING ${CONTACT_RETURNING_COLUMNS()}
     `, [
       id, organizationId, customer_id, first_name, last_name, email, phone, mobile,
       job_title, department, role, is_primary, preferred_contact_method,
@@ -343,30 +346,30 @@ router.put('/:id', attachOrganization, requireOrgRole('member'), validate(update
       );
     }
 
+    // Nur mitgeschickte Felder ändern; leerer Text = Feld leeren (vorher hielt COALESCE alte Werte fest)
+    const TEXT_FIELDS = ['first_name', 'last_name', 'email', 'phone', 'mobile', 'job_title', 'department', 'linkedin_url', 'notes'];
+    const OTHER_FIELDS = ['role', 'is_primary', 'preferred_contact_method', 'notify_on_ticket_update', 'notify_on_maintenance'];
+    const values: Record<string, unknown> = {
+      first_name, last_name, email, phone, mobile, job_title, department, linkedin_url, notes,
+      role, is_primary, preferred_contact_method, notify_on_ticket_update, notify_on_maintenance,
+    };
+    const sets: string[] = [];
+    const params: unknown[] = [id, organizationId];
+    for (const field of [...TEXT_FIELDS, ...OTHER_FIELDS]) {
+      if (!(field in req.body)) continue;
+      let v = values[field];
+      if (TEXT_FIELDS.includes(field) && typeof v === 'string') v = v.trim() === '' ? null : v.trim();
+      if (field === 'last_name' && !v) continue; // Nachname bleibt Pflicht
+      params.push(v ?? null);
+      sets.push(`${field} = $${params.length}`);
+    }
+    sets.push('updated_at = NOW()');
+
     const result = await query(`
-      UPDATE customer_contacts SET
-        first_name = COALESCE($3, first_name),
-        last_name = COALESCE($4, last_name),
-        email = COALESCE($5, email),
-        phone = COALESCE($6, phone),
-        mobile = COALESCE($7, mobile),
-        job_title = COALESCE($8, job_title),
-        department = COALESCE($9, department),
-        role = COALESCE($10, role),
-        is_primary = COALESCE($11, is_primary),
-        preferred_contact_method = COALESCE($12, preferred_contact_method),
-        notify_on_ticket_update = COALESCE($13, notify_on_ticket_update),
-        notify_on_maintenance = COALESCE($14, notify_on_maintenance),
-        linkedin_url = COALESCE($15, linkedin_url),
-        notes = COALESCE($16, notes),
-        updated_at = NOW()
+      UPDATE customer_contacts SET ${sets.join(', ')}
       WHERE id = $1 AND organization_id = $2
-      RETURNING *
-    `, [
-      id, organizationId, first_name, last_name, email, phone, mobile,
-      job_title, department, role, is_primary, preferred_contact_method,
-      notify_on_ticket_update, notify_on_maintenance, linkedin_url, notes
-    ]);
+      RETURNING ${CONTACT_RETURNING_COLUMNS()}
+    `, params);
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Contact not found' });
