@@ -12,6 +12,8 @@ import { authenticateToken } from '../middleware/auth';
 import { validate } from '../middleware/validation';
 import { getUserOrganizationId, attachOrganization, requireOrgRole } from '../middleware/organization';
 import { logger } from '../utils/logger';
+import { OrganizationRequest } from '../middleware/organization';
+import { reloadEmailInteraction } from '../services/interactionEmailService';
 
 const router = Router();
 
@@ -112,6 +114,7 @@ router.get('/', async (req: Request, res: Response) => {
         c.color as customer_color,
         cc.first_name as contact_first_name,
         cc.last_name as contact_last_name,
+        cc.email as contact_email,
         u.username as user_name,
         t.ticket_number,
         t.title as ticket_title
@@ -528,6 +531,22 @@ router.post('/:id/complete-follow-up', attachOrganization, requireOrgRole('membe
 // ============================================
 // DELETE /api/interactions/:id - Delete interaction
 // ============================================
+// ============================================
+// POST /api/interactions/:id/reload-email - Mailtext neu aus dem Postfach laden
+// ============================================
+router.post('/:id/reload-email', attachOrganization, requireOrgRole('member'), async (req: Request, res: Response) => {
+  try {
+    const orgReq = req as unknown as OrganizationRequest;
+    const isAdmin = ['owner', 'admin'].includes(orgReq.organization.role);
+    const result = await reloadEmailInteraction(orgReq.organization.id, req.params.id, (req as any).user.id, isAdmin);
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    res.json({ success: true });
+  } catch (error) {
+    logger.error('Error reloading interaction email:', error);
+    res.status(500).json({ error: 'Mail konnte nicht neu geladen werden' });
+  }
+});
+
 router.delete('/:id', attachOrganization, requireOrgRole('member'), async (req: Request, res: Response) => {
   try {
     const organizationId = await getUserOrganizationId((req as any).user.id);

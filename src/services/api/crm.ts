@@ -43,10 +43,17 @@ export interface Interaction {
   customer_color?: string;
   contact_first_name?: string;
   contact_last_name?: string;
+  contact_email?: string;
   user_name?: string;
   ticket_number?: string;
   ticket_title?: string;
   follow_up_assigned_to_name?: string;
+  // Herkunft aus dem Postfach
+  external_id?: string;
+  external_source?: string;
+  email_from?: string;
+  email_from_name?: string;
+  email_to?: string;
 }
 
 export interface InteractionFilters {
@@ -303,6 +310,11 @@ export const interactionsApi = {
     return authFetch(`/interactions/${id}`, {
       method: 'DELETE',
     });
+  },
+
+  // Mailtext erneut aus dem Postfach laden (alte Einträge ohne Absätze)
+  reloadEmail: async (id: string): Promise<{ success: boolean }> => {
+    return authFetch(`/interactions/${id}/reload-email`, { method: 'POST' });
   },
 };
 

@@ -15,6 +15,7 @@ import { logger } from '../utils/logger';
 import { saveTicketFileFromBuffer } from '../middleware/upload';
 import { generateTicketNumber, calculateSlaDeadlines, logTicketActivity } from './tickets';
 import { htmlToText, emailBodyToTicketDescription } from '../utils/emailText';
+import { buildEmailInteractionFields } from '../services/interactionEmailService';
 import multer from 'multer';
 
 // ============================================================================
@@ -1928,39 +1929,32 @@ router.post('/support/emails/:id/save-as-interaction', requireOrgRole('admin'), 
       });
     }
 
-    // Extract plain text from HTML body if needed
-    let content = email.body?.content || email.bodyPreview || '';
-    if (email.body?.contentType === 'html') {
-      // Simple HTML to text conversion
-      content = content
-        .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-        .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .substring(0, 5000); // Limit content length
-    }
+    const fields = await buildEmailInteractionFields(customerId, email, 'inbound');
 
     // Create interaction
     const interactionResult = await query(
       `INSERT INTO customer_interactions (
-        id, organization_id, customer_id, user_id, type, direction,
+        id, organization_id, customer_id, contact_id, user_id, type, direction,
         subject, content, summary, occurred_at, external_id, external_source,
-        created_at
+        email_from, email_from_name, email_to, created_at
       ) VALUES (
-        gen_random_uuid()::text, $1, $2, $3, 'email', 'inbound',
-        $4, $5, $6, $7, $8, 'microsoft365',
-        NOW()
+        gen_random_uuid()::text, $1, $2, $3, $4, 'email', 'inbound',
+        $5, $6, $7, $8, $9, 'microsoft365',
+        $10, $11, $12, NOW()
       ) RETURNING id`,
       [
         organizationId,
         customerId,
+        fields.contactId,
         userId,
         email.subject || 'Keine Betreffzeile',
-        content,
-        email.bodyPreview?.substring(0, 500) || '',
+        fields.content,
+        fields.summary,
         email.receivedDateTime || new Date().toISOString(),
         messageId,
+        fields.emailFrom,
+        fields.emailFromName,
+        fields.emailTo,
       ]
     );
 
@@ -2149,42 +2143,35 @@ router.post('/personal/emails/:id/save-as-interaction', requireOrgRole('member')
       });
     }
 
-    // Extract plain text from HTML body if needed
-    let content = email.body?.content || email.bodyPreview || '';
-    if (email.body?.contentType === 'html') {
-      content = content
-        .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-        .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .substring(0, 5000);
-    }
-
     // Determine direction: inbound if from external, outbound if to external
     const isInbound = email.from.email.toLowerCase() !== userEmail.toLowerCase();
+    const fields = await buildEmailInteractionFields(customerId, email, isInbound ? 'inbound' : 'outbound');
 
     // Create interaction
     const interactionResult = await query(
       `INSERT INTO customer_interactions (
-        id, organization_id, customer_id, user_id, type, direction,
+        id, organization_id, customer_id, contact_id, user_id, type, direction,
         subject, content, summary, occurred_at, external_id, external_source,
-        created_at
+        email_from, email_from_name, email_to, created_at
       ) VALUES (
-        gen_random_uuid()::text, $1, $2, $3, 'email', $4,
-        $5, $6, $7, $8, $9, 'microsoft365_personal',
-        NOW()
+        gen_random_uuid()::text, $1, $2, $3, $4, 'email', $5,
+        $6, $7, $8, $9, $10, 'microsoft365_personal',
+        $11, $12, $13, NOW()
       ) RETURNING id`,
       [
         organizationId,
         customerId,
+        fields.contactId,
         userId,
         isInbound ? 'inbound' : 'outbound',
         email.subject || 'Keine Betreffzeile',
-        content,
-        email.bodyPreview?.substring(0, 500) || '',
+        fields.content,
+        fields.summary,
         email.receivedDateTime || new Date().toISOString(),
         messageId,
+        fields.emailFrom,
+        fields.emailFromName,
+        fields.emailTo,
       ]
     );
 

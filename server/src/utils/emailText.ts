@@ -131,3 +131,17 @@ export function emailBodyToTicketDescription(content: string, contentType: strin
   const text = contentType === 'html' ? htmlToText(content) : content.trim();
   return stripEmailSignature(text);
 }
+
+/** Längster gespeicherter Mailtext für Kunden-Interaktionen. */
+export const INTERACTION_TEXT_LIMIT = 50000;
+
+/**
+ * E-Mail-Body → lesbarer Klartext für die Kunden-Kommunikation: Absätze und
+ * Zeilenumbrüche bleiben erhalten, die Signatur bleibt drin (vollständige Mail).
+ */
+export function emailBodyToInteractionText(content: string, contentType: string): string {
+  const text = contentType === 'html'
+    ? htmlToText(content)
+    : content.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return text.length > INTERACTION_TEXT_LIMIT ? `${text.slice(0, INTERACTION_TEXT_LIMIT)}\n…` : text;
+}

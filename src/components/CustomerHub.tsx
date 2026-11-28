@@ -80,6 +80,7 @@ import TaskModal from './TaskModal';
 import { CustomerLicenses } from './CustomerLicenses';
 import { AssetsView } from './assets/AssetsView';
 import { CustomerNotesCard } from './CustomerNotesCard';
+import { InteractionDetailDialog } from './InteractionDetailDialog';
 
 // ============================================
 // Types
@@ -1256,6 +1257,7 @@ export const CustomerHub: React.FC<CustomerHubProps> = ({
   // Data states
   const [contacts, setContacts] = useState<CRMContact[]>([]);
   const [interactions, setInteractions] = useState<Interaction[]>([]);
+  const [detailInteraction, setDetailInteraction] = useState<Interaction | null>(null);
   const [tickets, setTickets] = useState<TicketType[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
@@ -1451,6 +1453,9 @@ export const CustomerHub: React.FC<CustomerHubProps> = ({
       onNavigateToTicket?.(item.metadata.ticketId as string);
     } else if (item.type === 'task' && item.metadata?.taskId) {
       onNavigateToTask?.(item.metadata.taskId as string);
+    } else if (item.type === 'interaction') {
+      const found = interactions.find(i => i.id === item.id);
+      if (found) setDetailInteraction(found);
     }
   };
 
@@ -1848,6 +1853,16 @@ export const CustomerHub: React.FC<CustomerHubProps> = ({
           }}
         />
       )}
+
+      <InteractionDetailDialog
+        interaction={detailInteraction}
+        onClose={() => setDetailInteraction(null)}
+        onEdit={() => { setDetailInteraction(null); setActiveTab('interactions'); }}
+        onUpdated={(i) => {
+          setDetailInteraction(i);
+          setInteractions(prev => prev.map(x => (x.id === i.id ? { ...x, ...i } : x)));
+        }}
+      />
 
       {/* Create Ticket Dialog */}
       <CreateTicketDialog

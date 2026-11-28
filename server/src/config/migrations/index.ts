@@ -36,6 +36,7 @@ import * as m034 from './034-goods-receipt';
 import * as m035 from './035-order-invoice-billing';
 import * as m036 from './036-order-recognition-v2';
 import * as m037 from './037-anthropic-current-models';
+import * as m038 from './038-interaction-email-meta';
 
 export interface Migration {
   name: string;
@@ -85,4 +86,5 @@ export const MIGRATIONS: Migration[] = [
   { name: '035-order-invoice-billing', run: m035.run },
   { name: '036-order-recognition-v2', run: m036.run },
   { name: '037-anthropic-current-models', run: m037.run },
+  { name: '038-interaction-email-meta', run: m038.run },
 ];

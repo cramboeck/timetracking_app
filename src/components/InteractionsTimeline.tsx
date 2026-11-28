@@ -29,6 +29,7 @@ import { Customer } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Button, IconButton } from './ui';
 import { useToast } from '../contexts/UIContext';
+import { InteractionDetailDialog } from './InteractionDetailDialog';
 
 // ============================================
 // Types
@@ -421,6 +422,7 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
   const [editingInteraction, setEditingInteraction] = useState<Interaction | null>(null);
   const [deleteInteraction, setDeleteInteraction] = useState<Interaction | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [detailInteraction, setDetailInteraction] = useState<Interaction | null>(null);
   const [filterType, setFilterType] = useState<InteractionType | ''>('');
   const [showFilters, setShowFilters] = useState(false);
 
@@ -478,7 +480,7 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
       setDeleteInteraction(null);
     } catch (err) {
       console.error('Failed to delete interaction:', err);
-      showToast('Fehler beim Loschen', 'error');
+      showToast('Fehler beim Löschen', 'error');
     } finally {
       setDeleting(false);
     }
@@ -500,7 +502,7 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
   if (!customerId) {
     return (
       <div className="text-center py-8 text-gray-500 dark:text-dark-400">
-        Kein Kunde ausgewahlt
+        Kein Kunde ausgewählt
       </div>
     );
   }
@@ -627,7 +629,11 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
             return (
               <div
                 key={interaction.id}
-                className="group relative flex gap-3 p-3 bg-white dark:bg-dark-100 rounded-xl border border-gray-200 dark:border-dark-border hover:border-gray-300 dark:hover:border-dark-border transition-colors"
+                role="button"
+                tabIndex={0}
+                onClick={() => setDetailInteraction(interaction)}
+                onKeyDown={(e) => { if (e.key === 'Enter') setDetailInteraction(interaction); }}
+                className="group relative flex gap-3 p-3 bg-white dark:bg-dark-100 rounded-xl border border-gray-200 dark:border-dark-border hover:border-accent-primary/40 cursor-pointer transition-colors"
               >
                 {/* Icon */}
                 <div className={`flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center ${getTypeColor(interaction.type)}`}>
@@ -637,9 +643,9 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
                 {/* Content */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium text-gray-900 dark:text-white">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-medium text-gray-900 dark:text-white [overflow-wrap:anywhere]">
                           {interaction.subject}
                         </span>
                         {interaction.direction && (
@@ -670,7 +676,10 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
                     </div>
 
                     {/* Actions */}
-                    <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-opacity">
+                    <div
+                      className="flex items-center gap-1 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <IconButton
                         icon={<Edit2 size={14} />}
                         size="sm"
@@ -690,8 +699,8 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
 
                   {/* Summary/Content */}
                   {(interaction.summary || interaction.content) && (
-                    <p className="text-sm text-gray-600 dark:text-dark-500 mt-2 line-clamp-2">
-                      {interaction.summary || interaction.content}
+                    <p className="text-sm text-gray-600 dark:text-dark-500 mt-2 line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]">
+                      {interaction.content || interaction.summary}
                     </p>
                   )}
 
@@ -706,7 +715,7 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
 
                   {/* Follow-up */}
                   {interaction.follow_up_required && !interaction.follow_up_completed && (
-                    <div className="mt-2 flex items-center gap-2 text-sm">
+                    <div className="mt-2 flex items-center gap-2 text-sm" onClick={(e) => e.stopPropagation()}>
                       <span className="px-2 py-1 bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300 rounded-lg flex items-center gap-1">
                         <Clock size={12} />
                         Follow-up: {interaction.follow_up_date ? new Date(interaction.follow_up_date).toLocaleDateString('de-DE') : 'Offen'}
@@ -740,6 +749,17 @@ export const InteractionsTimeline: React.FC<InteractionsTimelineProps> = ({
           Alle anzeigen
         </Button>
       )}
+
+      <InteractionDetailDialog
+        interaction={detailInteraction}
+        onClose={() => setDetailInteraction(null)}
+        onEdit={(i) => { setDetailInteraction(null); setEditingInteraction(i); setShowForm(true); }}
+        onDelete={(i) => { setDetailInteraction(null); setDeleteInteraction(i); }}
+        onUpdated={(i) => {
+          setDetailInteraction(i);
+          setInteractions((prev) => prev.map((x) => (x.id === i.id ? { ...x, ...i } : x)));
+        }}
+      />
 
       {/* Delete Confirmation */}
       <ConfirmDialog
