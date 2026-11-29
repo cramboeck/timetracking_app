@@ -137,9 +137,11 @@ export {
   contractsApi,
   importApi,
   aiApi,
+  bookstackApi,
   socialMediaApi,
   DEFAULT_SYSTEM_PROMPTS,
 } from './business';
+export type { AIDocSource, BookstackConfig } from './business';
 
 // CRM API (interactions, opportunities, pipeline, contacts)
 export { interactionsApi, pipelineStagesApi, opportunitiesApi, contactsApi, callLogApi } from './crm';

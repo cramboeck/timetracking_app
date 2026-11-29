@@ -1,4 +1,4 @@
-import { Sparkles, Lightbulb, Tag, ChevronDown, MessageSquare, Loader2, ThumbsUp, ThumbsDown, Copy, ArrowRight } from 'lucide-react';
+import { Sparkles, Lightbulb, Tag, ChevronDown, MessageSquare, Loader2, ThumbsUp, ThumbsDown, Copy, ArrowRight, BookOpen, ExternalLink } from 'lucide-react';
 import { Button, IconButton } from '../ui/Button';
 import { AISuggestion } from './types';
 
@@ -125,6 +125,29 @@ export const TicketAIPanel = ({
               <div className="text-sm text-gray-800 dark:text-gray-100 whitespace-pre-wrap leading-relaxed">
                 {suggestion.content}
               </div>
+
+              {suggestion.sources && suggestion.sources.length > 0 && (
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-purple-700 dark:text-purple-300 mb-1.5 flex items-center gap-1">
+                    <BookOpen size={12} /> Quellen aus der Doku
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {suggestion.sources.map((src) => (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={src.bookName ? `${src.bookName} › ${src.name}` : src.name}
+                        className="inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md text-xs bg-white dark:bg-dark-100 border border-purple-200 dark:border-purple-800 text-purple-800 dark:text-purple-200 hover:bg-purple-100 dark:hover:bg-purple-900/40"
+                      >
+                        <span className="truncate">{src.name}</span>
+                        <ExternalLink size={11} className="flex-shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Action Buttons based on type */}
               <div className="flex flex-wrap items-center gap-2 mt-3 pt-2 border-t border-purple-100 dark:border-purple-800">

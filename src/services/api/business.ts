@@ -668,7 +668,48 @@ export interface AISuggestion {
   modelUsed: string;
   tokensUsed: number | null;
   createdAt: string;
+  /** Verwendete BookStack-Seiten */
+  sources?: AIDocSource[];
 }
+
+export interface AIDocSource {
+  name: string;
+  url: string;
+  bookName: string | null;
+}
+
+export interface BookstackConfig {
+  enabled: boolean;
+  baseUrl: string;
+  publicUrl: string | null;
+  tokenId: string;
+  hasSecret: boolean;
+  bookIds: number[];
+  lastTestAt: string | null;
+  lastTestOk: boolean | null;
+}
+
+export const bookstackApi = {
+  getConfig: async (): Promise<{ success: boolean; data: BookstackConfig | null }> =>
+    authFetch('/bookstack/config'),
+  saveConfig: async (config: {
+    enabled: boolean;
+    baseUrl: string;
+    publicUrl?: string;
+    tokenId: string;
+    tokenSecret?: string;
+    bookIds: number[];
+  }): Promise<{ success: boolean; error?: string }> =>
+    authFetch('/bookstack/config', { method: 'PUT', body: JSON.stringify(config) }),
+  test: async (params: {
+    baseUrl: string;
+    tokenId: string;
+    tokenSecret?: string;
+  }): Promise<{ success: boolean; error?: string; data?: { books: { id: number; name: string }[] } }> =>
+    authFetch('/bookstack/test', { method: 'POST', body: JSON.stringify(params) }),
+  remove: async (): Promise<{ success: boolean }> =>
+    authFetch('/bookstack/config', { method: 'DELETE' }),
+};
 
 export const aiApi = {
   getConfig: async (): Promise<{ success: boolean; data: AIConfig | null }> => {

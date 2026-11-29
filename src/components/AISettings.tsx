@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Bot, Save, RefreshCw, CheckCircle, XCircle, Eye, EyeOff, Sparkles, Zap, Settings2, FileText, RotateCcw } from 'lucide-react';
 import { aiApi, AIConfig, DEFAULT_SYSTEM_PROMPTS } from '../services/api';
 import { Button, IconButton } from './ui';
+import { BookstackSettings } from './settings/BookstackSettings';
 
 export const AISettings = () => {
   const [loading, setLoading] = useState(true);
@@ -530,11 +531,13 @@ export const AISettings = () => {
         <ul className="text-sm text-purple-700 dark:text-purple-400 space-y-1 list-disc list-inside">
           <li>Öffne ein Ticket und klicke auf "KI-Assistent anzeigen"</li>
           <li>Die KI analysiert Ticket-Titel, Beschreibung und bisherige Kommentare</li>
-          <li>Relevante Wissensdatenbank-Artikel werden automatisch einbezogen</li>
+          <li>Relevante Wissensdatenbank-Artikel und – falls verbunden – eure BookStack-Doku werden automatisch einbezogen</li>
           <li>Erhalte konkrete Lösungsvorschläge auf Deutsch</li>
           <li>Gib Feedback (Daumen hoch/runter) um die Qualität zu verbessern</li>
         </ul>
       </div>
+
+      <BookstackSettings />
 
       {/* Social Media Features Info */}
       {provider === 'openai' && (
