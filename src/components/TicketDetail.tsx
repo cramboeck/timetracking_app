@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bot, Play } from 'lucide-react';
 import { Ticket, TicketComment, TicketStatus, TicketPriority, TicketResolutionType, TicketTask, Customer, Project, TimeEntry, Task } from '../types';
@@ -16,10 +16,8 @@ import {
   TicketDescription,
   TicketTasks,
   TicketAttachments,
-  TicketComments,
-  TicketTimeEntries,
-  TicketTimeline,
-  TicketEmailHistory,
+  TicketComposer,
+  TicketActivityStream,
   TicketAIPanel,
   TicketMetaInfo,
   TicketDeviceLink,
@@ -45,6 +43,7 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
 
   // Edit mode
   const [isEditing, setIsEditing] = useState(false);
+  const [composeRequest, setComposeRequest] = useState<{ mode: 'note' | 'reply'; seq: number } | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editStatus, setEditStatus] = useState<TicketStatus>('open');
@@ -67,7 +66,6 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
   const [aiError, setAiError] = useState<string | null>(null);
 
   // Lazy-load gates for sections that fetch on demand
-  const [activitiesEnabled, setActivitiesEnabled] = useState(false);
 
   // Local upload state (mutation isPending isn't quite right while reading FormData)
   const [uploadingFiles, setUploadingFiles] = useState(false);
@@ -156,11 +154,9 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
   const activitiesQuery = useQuery({
     queryKey: ['ticket', ticketId, 'activities'],
     queryFn: async () => (await ticketsApi.getActivities(ticketId)).data as TicketActivity[],
-    enabled: activitiesEnabled,
   });
   const activities = activitiesQuery.data ?? [];
   const loadingActivities = activitiesQuery.isFetching;
-  const loadActivities = () => setActivitiesEnabled(true);
 
   const ticketEmailsQuery = useQuery({
     queryKey: ['ticket', ticketId, 'emails'],
@@ -172,7 +168,6 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
   });
   const ticketEmails = ticketEmailsQuery.data ?? [];
   const loadingEmails = ticketEmailsQuery.isFetching;
-  const loadTicketEmails = () => ticketEmailsQuery.refetch();
 
   const teamMembersQuery = useQuery({
     queryKey: ['teamMembers', 'current'],
@@ -270,6 +265,20 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
       },
     });
   };
+  // Tastenkürzel aus Tickets.tsx: A = Mir zuweisen, N = Notiz, R = Antwort
+  useEffect(() => {
+    const onShortcut = (e: Event) => {
+      const action = (e as CustomEvent<string>).detail;
+      if (action === 'note' || action === 'reply') {
+        setComposeRequest(prev => ({ mode: action, seq: (prev?.seq ?? 0) + 1 }));
+      } else if (action === 'assign_me' && currentUser?.id && ticket?.assignedToUserId !== currentUser.id) {
+        handleAssign(currentUser.id);
+      }
+    };
+    window.addEventListener('rbf-ticket-shortcut', onShortcut);
+    return () => window.removeEventListener('rbf-ticket-shortcut', onShortcut);
+  });
+
 
   const handleSaveEdit = () => {
     if (!ticket) return;
@@ -719,17 +728,23 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
               onDeleteAttachment={handleDeleteAttachment}
             />
 
-            {/* Comments */}
-            <TicketComments
+            {/* Eingabe: Arbeitsnotiz | Antwort an Kunden */}
+            <TicketComposer
               ticket={ticket}
-              comments={comments}
               customers={customers}
               cannedResponses={cannedResponses}
               onAddComment={handleAddComment}
+              request={composeRequest}
             />
 
-            {/* Time Entries */}
-            <TicketTimeEntries timeEntries={timeEntries} />
+            {/* EIN Verlauf: Kommentare, E-Mails, Änderungen, Zeiten */}
+            <TicketActivityStream
+              comments={comments}
+              emails={ticketEmails}
+              activities={activities}
+              timeEntries={timeEntries}
+              loading={loadingActivities || loadingEmails}
+            />
           </div>
 
           {/* Sidebar - Desktop: rechts sticky, Mobile: unter dem Inhalt */}
@@ -752,7 +767,7 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
               />
 
               {/* NinjaRMM Alert Info - for tickets from NinjaRMM */}
-              {ticket.source === 'ninja_alert' && ticket.deviceId && (
+              {(ticket.source === 'ninja_alert' || ticket.source === 'ninja_webhook') && ticket.deviceId && (
                 <TicketNinjaInfo
                   deviceId={ticket.deviceId}
                   ninjaAlertId={ticket.ninjaAlertId}
@@ -775,23 +790,6 @@ export const TicketDetail = ({ ticketId, customers, onBack, onStartTimer, onTick
                 linkedTasks={linkedTasksQuery.data ?? []}
                 onToggleLinkedTask={(task) => linkedToggleMutation.mutate(task)}
               />
-
-              {/* Activity Timeline - collapsible */}
-              <TicketTimeline
-                activities={activities}
-                loading={loadingActivities}
-                onLoad={loadActivities}
-              />
-
-              {/* Email History - collapsible (sichtbar sobald Mails existieren,
-                  unabhängig von der Ticket-Quelle) */}
-              {(ticket.source === 'email' || ticketEmails.length > 0) && (
-                <TicketEmailHistory
-                  emails={ticketEmails}
-                  loading={loadingEmails}
-                  onLoad={loadTicketEmails}
-                />
-              )}
 
               {/* Geraet (AS-2): Assets aus der Geraeteverwaltung, NinjaOne optional */}
               <TicketDeviceLink

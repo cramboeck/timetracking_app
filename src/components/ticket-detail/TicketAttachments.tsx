@@ -89,9 +89,7 @@ export const TicketAttachments = ({
       </div>
 
       {attachments.length === 0 ? (
-        <p className="text-sm text-gray-500 dark:text-dark-400 text-center py-4 bg-gray-50 dark:bg-dark-100 rounded-lg">
-          Keine Anhänge vorhanden
-        </p>
+        null
       ) : (
         <div className="space-y-3">
           {/* Image attachments with preview */}

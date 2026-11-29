@@ -8,6 +8,8 @@ import { query } from '../config/database';
 import * as ninjaService from '../services/ninjarmmService';
 import { sendPushToUser } from '../services/pushNotifications';
 import { emitSSEEvent } from './sse';
+import { computeAlertKey, severityRank } from '../utils/alertKey';
+import { logTicketActivity } from './tickets/shared';
 
 const router = express.Router();
 
@@ -1398,14 +1400,16 @@ async function handleNewAlert(
   console.log('   Is new alert:', isNew);
   if (config.webhook_auto_create_tickets && isNew) {
     // Check severity threshold
-    const severityLevels: Record<string, number> = { 'CRITICAL': 4, 'MAJOR': 3, 'MODERATE': 2, 'MINOR': 1, 'INFO': 0 };
-    const alertSeverityLevel = severityLevels[severity.toUpperCase()] || 0;
-    const minSeverityLevel = severityLevels[config.webhook_min_severity?.toUpperCase()] || 0;
+    // Unbekannter Schweregrad legt NIE ein Ticket an (vorher zählte er als 0 und
+    // rutschte bei Mindest-Schwere INFO/leer durch → Ticket-Flut).
+    const alertSeverityLevel = severityRank(severity);
+    const minSeverityLevel = severityRank(config.webhook_min_severity) ?? 3; // Standard MAJOR
     console.log('   Alert severity level:', alertSeverityLevel, '(', severity, ')');
     console.log('   Min severity level:', minSeverityLevel, '(', config.webhook_min_severity, ')');
-    console.log('   Should create ticket:', alertSeverityLevel >= minSeverityLevel);
+    const shouldCreate = alertSeverityLevel !== null && alertSeverityLevel >= minSeverityLevel;
+    console.log('   Should create ticket:', shouldCreate);
 
-    if (alertSeverityLevel >= minSeverityLevel) {
+    if (shouldCreate) {
       ticketId = await createTicketFromWebhook(userId, {
         alertId: finalAlertId,
         ninjaAlertId,
@@ -1596,6 +1600,29 @@ async function createTicketFromWebhook(
       throw new Error(`Keine Organisation für User ${userId} gefunden`);
     }
 
+    // Gleicher Alarm auf demselben Gerät + noch offenes Ticket → kein neues
+    // Ticket, sondern am bestehenden hochzählen (Monitoring-Flut vermeiden)
+    const alertKey = computeAlertKey(deviceId || deviceName, message);
+    const existing = await query(
+      `SELECT id, alert_count FROM tickets
+        WHERE organization_id = $1 AND alert_key = $2
+          AND status NOT IN ('resolved', 'closed', 'archived')
+        ORDER BY created_at ASC LIMIT 1`,
+      [organizationId, alertKey]
+    );
+    if (existing.rows.length > 0) {
+      const ex = existing.rows[0];
+      await query(
+        `UPDATE tickets SET alert_count = COALESCE(alert_count, 1) + 1, last_alert_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [ex.id]
+      );
+      await logTicketActivity(ex.id, null, null, 'alert_repeated', String(ex.alert_count || 1), String((ex.alert_count || 1) + 1), {
+        severity, message: message.substring(0, 300), ninjaAlertId,
+      });
+      console.log(`🔁 NinjaOne-Alarm erneut aufgetreten → bestehendes Ticket ${ex.id} (${(ex.alert_count || 1) + 1}×)`);
+      return ex.id;
+    }
+
     // Get or create ticket sequence (organisation-basiert)
     await query(
       'INSERT INTO ticket_sequences (organization_id, last_number) VALUES ($1, 0) ON CONFLICT (organization_id) DO NOTHING',
@@ -1620,8 +1647,8 @@ async function createTicketFromWebhook(
     await query(
       `INSERT INTO tickets (
         id, ticket_number, user_id, organization_id, customer_id, device_id, title, description,
-        priority, status, source, ninja_alert_id, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())`,
+        priority, status, source, ninja_alert_id, alert_key, alert_count, last_alert_at, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, NOW(), NOW())`,
       [
         ticketId,
         ticketNumber,
@@ -1635,6 +1662,7 @@ async function createTicketFromWebhook(
         'open',
         'ninja_webhook',
         ninjaAlertId,
+        alertKey,
       ]
     );
 

@@ -367,6 +367,17 @@ export function transformTicket(row: any) {
     creatorName: row.creator_name,
     assigneeName: row.assignee_name,
     deviceName: row.device_name,
+    // Liste: SLA-Spalten der aktuellen Implementierung (sla_*_due), Kunde, Monitoring, letzte Aktivität
+    slaResponseDue: row.sla_response_due?.toISOString?.() ?? null,
+    slaResolutionDue: row.sla_resolution_due?.toISOString?.() ?? null,
+    slaResponseBreached: row.sla_response_breached ?? null,
+    customerColor: row.customer_color ?? null,
+    customerLogoUrl: row.customer_logo_url ?? null,
+    alertCount: row.alert_count != null ? Number(row.alert_count) : null,
+    lastAlertAt: row.last_alert_at?.toISOString?.() ?? null,
+    lastActivityAt: row.last_activity_at?.toISOString?.() ?? null,
+    lastActivityKind: row.last_activity_kind ?? null,
+    lastActivityBy: row.last_activity_by ?? null,
   };
 }
 

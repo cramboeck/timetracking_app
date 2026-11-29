@@ -157,9 +157,40 @@ export interface TicketTemplate {
 }
 
 // Tickets API
+export type TicketOrigin = 'customer' | 'monitoring';
+export type TicketQuickFilter = 'sla_risk' | 'critical' | 'customer_replied';
+export type TicketSort = 'created_desc' | 'created_asc' | 'updated_desc' | 'priority' | 'sla' | 'number_desc' | 'customer' | 'status';
+export interface TicketPagination { page: number; limit: number; total: number; totalPages: number; hasMore: boolean }
+export interface TicketStatsData {
+  open_count: number | string;
+  in_progress_count: number | string;
+  waiting_count: number | string;
+  resolved_count: number | string;
+  closed_count: number | string;
+  critical_count: number | string;
+  high_priority_count: number | string;
+  total_count: number | string;
+  unassigned_count?: number | string;
+  sla_risk_count?: number | string;
+  monitoring_active?: number | string;
+  customer_active?: number | string;
+}
+export interface MonitoringCleanupGroup {
+  key: string; label: string; severity: string | null; customerName: string | null; deviceName: string | null;
+  count: number; oldest: string; newest: string;
+}
+export interface MonitoringCleanupPreview {
+  totalOpen: number; groupCount: number; duplicateCount: number;
+  bySeverity: Record<string, number>; groups: MonitoringCleanupGroup[];
+}
+
 export const ticketsApi = {
-  getAll: async (filters?: { status?: TicketStatus; customerId?: string; priority?: TicketPriority; limit?: number; searchText?: string; assignedTo?: string; category?: string }): Promise<{ success: boolean; data: Ticket[] }> => {
+  getAll: async (filters?: { status?: TicketStatus | 'active' | 'board'; customerId?: string; priority?: TicketPriority; limit?: number; searchText?: string; assignedTo?: string; category?: string; origin?: TicketOrigin; quick?: TicketQuickFilter; sort?: TicketSort; page?: number }): Promise<{ success: boolean; data: Ticket[]; pagination?: TicketPagination }> => {
     const params = new URLSearchParams();
+    if (filters?.origin) params.append('origin', filters.origin);
+    if (filters?.quick) params.append('quick', filters.quick);
+    if (filters?.sort) params.append('sort', filters.sort);
+    if (filters?.page) params.append('page', String(filters.page));
     if (filters?.status) params.append('status', filters.status);
     if (filters?.customerId) params.append('customerId', filters.customerId);
     if (filters?.priority) params.append('priority', filters.priority);
@@ -177,17 +208,16 @@ export const ticketsApi = {
     return { tickets: result.data || [], total: (result.data || []).length };
   },
 
-  getStats: async (): Promise<{ success: boolean; data: {
-    open_count: number;
-    in_progress_count: number;
-    waiting_count: number;
-    resolved_count: number;
-    closed_count: number;
-    critical_count: number;
-    high_priority_count: number;
-    total_count: number;
-  }}> => {
-    return authFetch('/tickets/stats');
+  getStats: async (origin?: TicketOrigin): Promise<{ success: boolean; data: TicketStatsData }> => {
+    return authFetch(`/tickets/stats${origin ? `?origin=${origin}` : ''}`);
+  },
+
+  // Monitoring-Bereinigung (NinjaOne-Ticket-Flut), nur Admins
+  getMonitoringCleanupPreview: async (): Promise<{ success: boolean; data: MonitoringCleanupPreview }> => {
+    return authFetch('/tickets/monitoring/cleanup-preview');
+  },
+  runMonitoringCleanup: async (body: { mode: 'merge_duplicates' | 'close_severity'; severities?: string[]; includeWorked?: boolean }): Promise<{ success: boolean; data: { closed: number; kept: number; skippedWorked: number } }> => {
+    return authFetch('/tickets/monitoring/cleanup', { method: 'POST', body: JSON.stringify(body) });
   },
 
   getDashboard: async (): Promise<{ success: boolean; data: TicketDashboardData }> => {

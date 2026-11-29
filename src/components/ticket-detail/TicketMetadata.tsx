@@ -23,7 +23,8 @@ interface TicketMetadataProps {
 const sourceConfig: Record<TicketSource, { label: string; icon: typeof Mail; color: string }> = {
   manual: { label: 'Manuell', icon: Globe, color: 'bg-gray-100 text-gray-600 dark:bg-dark-200 dark:text-dark-400' },
   email: { label: 'E-Mail', icon: Mail, color: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' },
-  ninja_alert: { label: 'NinjaRMM', icon: AlertCircle, color: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300' },
+  ninja_alert: { label: 'NinjaOne', icon: AlertCircle, color: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300' },
+  ninja_webhook: { label: 'NinjaOne', icon: AlertCircle, color: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300' },
   portal: { label: 'Kundenportal', icon: Smartphone, color: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300' },
 };
 

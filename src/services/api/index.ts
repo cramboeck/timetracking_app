@@ -45,6 +45,13 @@ export type {
   TicketTemplate,
   KbCategory,
   KbArticle,
+  TicketOrigin,
+  TicketQuickFilter,
+  TicketSort,
+  TicketPagination,
+  TicketStatsData,
+  MonitoringCleanupPreview,
+  MonitoringCleanupGroup,
 } from './tickets';
 
 // Portal API

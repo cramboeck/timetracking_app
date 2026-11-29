@@ -1,9 +1,12 @@
 import { useState, useCallback, useMemo, memo, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Clock, Building2, AlertCircle, RefreshCw, Filter, User, Layers, X, Calendar, ChevronDown, ChevronRight } from 'lucide-react';
+import { Clock, Building2, AlertCircle, RefreshCw, Filter, User, Layers, X, Calendar, ChevronDown, ChevronRight, Activity, Timer } from 'lucide-react';
+import { remainingTime } from '../utils/relativeTime';
 import { useAuth } from '../contexts/AuthContext';
 import { Ticket, TicketStatus, TicketPriority, Customer } from '../types';
 import { ticketsApi, TicketTag, organizationsApi, OrganizationMember } from '../services/api';
+
+type BoardOrigin = 'customer' | 'monitoring' | 'all';
 import { Button, IconButton } from './ui';
 
 // Konfiguration für Pagination - exportierbar für externe Konfiguration
@@ -46,6 +49,25 @@ const priorityConfig: Record<TicketPriority, { label: string; color: string; bor
 
 const priorityOrder: TicketPriority[] = ['critical', 'high', 'normal', 'low'];
 
+const ORIGIN_KEY = 'rbf_ticket_origin';
+const MONITORING_SOURCES = ['ninja_alert', 'ninja_webhook'];
+
+/** SLA-Ampel für die Karte: verletzt / knapp (<4 h) / ok — null ohne Frist. */
+function slaState(t: Ticket): { label: string; tone: string } | null {
+  if (['resolved', 'closed', 'archived'].includes(t.status)) return null;
+  if (t.slaResolutionBreached || t.slaResponseBreached || t.slaFirstResponseBreached) {
+    return { label: 'SLA verletzt', tone: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' };
+  }
+  const due = !t.firstResponseAt
+    ? (t.slaResponseDue || t.firstResponseDueAt || t.slaResolutionDue || t.resolutionDueAt)
+    : (t.slaResolutionDue || t.resolutionDueAt);
+  const r = remainingTime(due ?? null);
+  if (!r) return null;
+  if (r.overdue) return { label: r.label, tone: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' };
+  if (r.minutes < 240) return { label: `noch ${r.label}`, tone: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300' };
+  return { label: `noch ${r.label}`, tone: 'bg-gray-100 text-gray-600 dark:bg-dark-200 dark:text-dark-400' };
+}
+
 // Memoized Ticket Card Component für bessere Performance
 interface TicketCardProps {
   ticket: Ticket;
@@ -74,6 +96,8 @@ const TicketCard = memo(({
 }: TicketCardProps) => {
   const isDueToday = ticket.dueDate && new Date(ticket.dueDate).toDateString() === new Date().toDateString();
   const isOverdue = ticket.dueDate && new Date(ticket.dueDate) < new Date();
+  const sla = slaState(ticket);
+  const isMonitoring = MONITORING_SOURCES.includes(ticket.source || '');
 
   const formatTimeAgo = (dateString: string) => {
     const date = new Date(dateString);
@@ -113,12 +137,19 @@ const TicketCard = memo(({
           {ticket.priority === 'high' && (
             <AlertCircle size={14} className="text-orange-500" />
           )}
-          {assigneeInitials && (
+          {assigneeInitials ? (
             <div
-              className="w-5 h-5 rounded-full bg-accent-primary flex items-center justify-center text-white text-[10px] font-medium"
+              className="w-6 h-6 rounded-full bg-accent-primary flex items-center justify-center text-white text-[10px] font-semibold ring-2 ring-white dark:ring-dark-100"
               title={assigneeName || ''}
             >
               {assigneeInitials}
+            </div>
+          ) : (
+            <div
+              className="w-6 h-6 rounded-full border border-dashed border-gray-300 dark:border-dark-border flex items-center justify-center text-gray-400"
+              title="Nicht zugewiesen"
+            >
+              <User size={11} />
             </div>
           )}
         </div>
@@ -128,6 +159,22 @@ const TicketCard = memo(({
       <h3 className="text-sm font-medium text-gray-900 dark:text-white line-clamp-2 mb-2">
         {ticket.title}
       </h3>
+
+      {/* SLA + Herkunft */}
+      {(sla || isMonitoring) && (
+        <div className="flex flex-wrap items-center gap-1 mb-2">
+          {sla && (
+            <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium ${sla.tone}`}>
+              <Timer size={10} /> {sla.label}
+            </span>
+          )}
+          {isMonitoring && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 dark:bg-dark-200 dark:text-dark-500">
+              <Activity size={10} /> NinjaOne{(ticket.alertCount ?? 1) > 1 ? ` · ${ticket.alertCount}×` : ''}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Tags */}
       {tags.length > 0 && (
@@ -217,6 +264,15 @@ export const TicketKanban = ({ customers, onTicketSelect, config }: TicketKanban
   // View options
   const [groupByPriority, setGroupByPriority] = useState(false);
 
+  // Herkunft (gleiche Wahl wie in der Liste): Monitoring-Alarme fluten sonst das Board
+  const [origin, setOriginState] = useState<BoardOrigin>(() => {
+    try { return (localStorage.getItem(ORIGIN_KEY) as BoardOrigin) || 'customer'; } catch { return 'customer'; }
+  });
+  const setOrigin = (o: BoardOrigin) => {
+    setOriginState(o);
+    try { localStorage.setItem(ORIGIN_KEY, o); } catch { /* ignore */ }
+  };
+
   // Refs für Infinite Scroll
   const columnRefs = useRef<Record<TicketStatus, HTMLDivElement | null>>({
     open: null,
@@ -248,12 +304,15 @@ export const TicketKanban = ({ customers, onTicketSelect, config }: TicketKanban
   });
 
   const kanbanDataQuery = useQuery({
-    queryKey: ['tickets', 'kanban', activeConfig.maxTagsToLoad],
+    queryKey: ['tickets', 'kanban', origin, activeConfig.maxTagsToLoad],
     queryFn: async () => {
-      const response = await ticketsApi.getAll();
-      const activeTickets = response.data.filter(
-        (t: Ticket) => t.status !== 'archived' && t.status !== 'closed'
-      );
+      // Alle Seiten holen (vorher nur die ersten 50 Tickets der Org)
+      const activeTickets: Ticket[] = [];
+      for (let page = 1; page <= 25; page++) {
+        const response = await ticketsApi.getAll({ status: 'board', origin: origin === 'all' ? undefined : origin, limit: 200, page, sort: 'priority' });
+        activeTickets.push(...response.data);
+        if (!response.pagination || page >= response.pagination.totalPages) break;
+      }
 
       const tagsMap: Record<string, TicketTag[]> = {};
       await Promise.all(
@@ -294,7 +353,7 @@ export const TicketKanban = ({ customers, onTicketSelect, config }: TicketKanban
       ticketsApi.update(id, { status }),
     onMutate: async ({ id, status }) => {
       await queryClient.cancelQueries({ queryKey: ['tickets'] });
-      const queryKey = ['tickets', 'kanban', activeConfig.maxTagsToLoad];
+      const queryKey = ['tickets', 'kanban', origin, activeConfig.maxTagsToLoad];
       const prev = queryClient.getQueryData<KanbanData>(queryKey);
       queryClient.setQueryData<KanbanData>(queryKey, (old) =>
         old
@@ -514,8 +573,29 @@ export const TicketKanban = ({ customers, onTicketSelect, config }: TicketKanban
       {/* Header */}
       <div className="flex-shrink-0 px-4 sm:px-6 py-3 border-b border-gray-200 dark:border-dark-border">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-gray-500 dark:text-dark-400">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="inline-flex rounded-lg bg-gray-100 dark:bg-dark-200 p-0.5 text-xs font-medium" role="tablist" aria-label="Herkunft">
+              {([
+                { id: 'customer' as BoardOrigin, label: 'Kundenanfragen', short: 'Kunden' },
+                { id: 'monitoring' as BoardOrigin, label: 'Monitoring', short: 'Monitoring' },
+                { id: 'all' as BoardOrigin, label: 'Alle', short: 'Alle' },
+              ]).map(o => (
+                <button
+                  key={o.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={origin === o.id}
+                  onClick={() => setOrigin(o.id)}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${origin === o.id
+                    ? 'bg-white dark:bg-dark-100 text-gray-900 dark:text-white shadow-sm'
+                    : 'text-gray-500 dark:text-dark-400 hover:text-gray-800'}`}
+                >
+                  <span className="sm:hidden">{o.short}</span>
+                  <span className="hidden sm:inline">{o.label}</span>
+                </button>
+              ))}
+            </div>
+            <span className="hidden sm:inline text-sm text-gray-500 dark:text-dark-400">
               {filteredTickets.length} Tickets
             </span>
             {hasActiveFilters && (

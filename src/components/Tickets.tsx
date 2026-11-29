@@ -175,6 +175,28 @@ export const Tickets = ({ customers, projects, onStartTimer }: TicketsProps) => 
         }
       },
     },
+    // Im geöffneten Ticket (TicketDetail hört auf das Ereignis)
+    {
+      key: 'a',
+      description: 'Mir zuweisen',
+      category: 'Ticket',
+      handler: () => window.dispatchEvent(new CustomEvent('rbf-ticket-shortcut', { detail: 'assign_me' })),
+      disabled: selectedTicketId === null,
+    },
+    {
+      key: 'n',
+      description: 'Arbeitsnotiz schreiben',
+      category: 'Ticket',
+      handler: () => window.dispatchEvent(new CustomEvent('rbf-ticket-shortcut', { detail: 'note' })),
+      disabled: selectedTicketId === null,
+    },
+    {
+      key: 'r',
+      description: 'Antwort an Kunden schreiben',
+      category: 'Ticket',
+      handler: () => window.dispatchEvent(new CustomEvent('rbf-ticket-shortcut', { detail: 'reply' })),
+      disabled: selectedTicketId === null,
+    },
     // Actions
     {
       key: 'n',

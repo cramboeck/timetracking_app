@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { ArrowLeft, Edit2, Archive, RotateCcw, Trash2, Merge, Tag, Plus, X, ChevronDown, Loader2 } from 'lucide-react';
 import { Button, IconButton } from '../ui/Button';
+import { TicketFacts } from './TicketFacts';
 import {
   Ticket,
   TicketStatus,
@@ -106,7 +107,7 @@ export const TicketHeader = ({
         <IconButton
           onClick={onBack}
           icon={<ArrowLeft size={24} />}
-          size="lg"
+          size="md"
           tooltip="Zurück"
         />
         <div className="flex-1">
@@ -215,7 +216,7 @@ export const TicketHeader = ({
         </div>
       ) : (
         <>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-gray-900 dark:text-white mb-2 [overflow-wrap:anywhere]">
             {ticket.title}
           </h1>
           <div className="flex flex-wrap items-center gap-2">
@@ -278,6 +279,9 @@ export const TicketHeader = ({
               )}
             </div>
           </div>
+
+          {/* Eckdaten (ServiceNow-Kopf): Kunde, Bearbeiter, SLA, Quelle, Gerät, Zeiten */}
+          <TicketFacts ticket={ticket} />
 
           {/* Tags */}
           <div className="flex flex-wrap items-center gap-2 mt-3">

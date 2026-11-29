@@ -15,6 +15,8 @@ import { emailService } from '../../services/emailService';
 import { sendTicketNotification, sendPortalTicketNotification } from '../../services/pushNotifications';
 import { auditLog } from '../../services/auditLog';
 import { logger } from '../../utils/logger';
+import { z } from 'zod';
+import { previewMonitoringCleanup, runMonitoringCleanup } from '../../services/monitoringCleanupService';
 import {
   createTicketSchema,
   updateTicketSchema,
@@ -45,11 +47,14 @@ const router = express.Router();
 //   ?customerId=UUID  ?priority=low|normal|high|critical
 //   ?searchText=foo   (case-insensitive on title/description)
 // Backward-compatible: ?all=true returns all tickets without pagination (legacy)
+// Quellen, die automatisch aus dem Monitoring entstehen
+const MONITORING_SOURCES_SQL = `'ninja_webhook', 'ninja_alert'`;
+
 router.get('/', authenticateToken, attachOrganization, async (req, res) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
-    const { status, customerId, priority, searchText, assignedTo, category } = req.query;
+    const { status, customerId, priority, searchText, assignedTo, category, origin, quick, sort } = req.query;
 
     // Legacy support: ?all=true bypasses pagination
     const returnAll = req.query.all === 'true';
@@ -64,9 +69,38 @@ router.get('/', authenticateToken, attachOrganization, async (req, res) => {
     const params: any[] = [organizationId];
     let whereClause = 'WHERE t.organization_id = $1';
 
-    if (status) {
+    // 'active' = alles, was noch Arbeit ist
+    if (status === 'active') {
+      whereClause += ` AND t.status IN ('open', 'in_progress', 'waiting')`;
+    } else if (status === 'board') {
+      // Kanban: offene Arbeit + kürzlich Gelöstes (Gelöst-Spalte soll nicht endlos wachsen)
+      whereClause += ` AND (t.status IN ('open', 'in_progress', 'waiting')
+        OR (t.status = 'resolved' AND COALESCE(t.resolved_at, t.updated_at) > NOW() - INTERVAL '14 days'))`;
+    } else if (status) {
       params.push(status);
       whereClause += ` AND t.status = $${params.length}`;
+    }
+
+    // Herkunft: Monitoring (NinjaOne) vs. Kundenanfragen
+    if (origin === 'monitoring') {
+      whereClause += ` AND t.source IN (${MONITORING_SOURCES_SQL})`;
+    } else if (origin === 'customer') {
+      whereClause += ` AND (t.source IS NULL OR t.source NOT IN (${MONITORING_SOURCES_SQL}))`;
+    }
+
+    // Schnellfilter
+    if (quick === 'sla_risk') {
+      whereClause += ` AND t.status IN ('open', 'in_progress') AND (
+        t.sla_resolution_breached = true OR t.sla_response_breached = true
+        OR (t.sla_resolution_due IS NOT NULL AND t.sla_resolution_due < NOW() + INTERVAL '4 hours')
+        OR (t.first_response_at IS NULL AND t.sla_response_due IS NOT NULL AND t.sla_response_due < NOW() + INTERVAL '1 hour'))`;
+    } else if (quick === 'critical') {
+      whereClause += ` AND t.priority IN ('critical', 'high') AND t.status IN ('open', 'in_progress', 'waiting')`;
+    } else if (quick === 'customer_replied') {
+      whereClause += ` AND t.status IN ('open', 'in_progress', 'waiting') AND EXISTS (
+        SELECT 1 FROM ticket_comments lc0 WHERE lc0.ticket_id = t.id
+          AND lc0.created_at = (SELECT MAX(created_at) FROM ticket_comments WHERE ticket_id = t.id)
+          AND (lc0.customer_contact_id IS NOT NULL OR lc0.portal_user_id IS NOT NULL))`;
     }
 
     // 'none' = interne Tickets (ohne Kunde)
@@ -102,6 +136,19 @@ router.get('/', authenticateToken, attachOrganization, async (req, res) => {
       whereClause += ` AND (t.title ILIKE $${params.length} OR t.description ILIKE $${params.length} OR t.ticket_number ILIKE $${params.length})`;
     }
 
+    // Sortierung (Whitelist)
+    const SORTS: Record<string, string> = {
+      created_desc: 't.created_at DESC',
+      created_asc: 't.created_at ASC',
+      updated_desc: 'GREATEST(t.updated_at, COALESCE(t.last_alert_at, t.updated_at)) DESC',
+      priority: `CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.created_at DESC`,
+      sla: 'COALESCE(t.sla_resolution_due, t.sla_response_due) ASC NULLS LAST, t.created_at DESC',
+      number_desc: 't.ticket_number DESC',
+      customer: 'c.name ASC NULLS LAST, t.created_at DESC',
+      status: `CASE t.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'waiting' THEN 2 WHEN 'resolved' THEN 3 ELSE 4 END, t.created_at DESC`,
+    };
+    const orderBy = SORTS[typeof sort === 'string' ? sort : ''] || SORTS.created_desc;
+
     // Explicit column list (no SELECT *)
     const baseQuery = `
       SELECT t.id, t.ticket_number, t.organization_id, t.user_id, t.customer_id, t.project_id,
@@ -113,15 +160,35 @@ router.get('/', authenticateToken, attachOrganization, async (req, res) => {
              t.device_id, t.ninja_alert_id, t.asset_id,
              c.name as customer_name, p.name as project_name,
              COALESCE(ta.name, d.display_name) as device_name,
-             COALESCE(assignee.display_name, assignee.username) as assignee_name
+             COALESCE(assignee.display_name, assignee.username) as assignee_name,
+             c.color as customer_color, c.logo_url as customer_logo_url,
+             t.alert_count, t.last_alert_at,
+             la.last_activity_at, la.last_activity_kind, la.last_activity_by
       FROM tickets t
       LEFT JOIN customers c ON t.customer_id = c.id
       LEFT JOIN projects p ON t.project_id = p.id
       LEFT JOIN ninjarmm_devices d ON t.device_id = d.id
       LEFT JOIN assets ta ON ta.id = t.asset_id AND ta.deleted_at IS NULL
       LEFT JOIN users assignee ON t.assigned_to = assignee.id
+      LEFT JOIN LATERAL (
+        SELECT x.at AS last_activity_at, x.kind AS last_activity_kind, x.by_name AS last_activity_by FROM (
+          SELECT tc.created_at AS at,
+                 CASE WHEN tc.customer_contact_id IS NOT NULL OR tc.portal_user_id IS NOT NULL THEN 'customer_reply'
+                      WHEN tc.is_internal THEN 'note' ELSE 'reply' END AS kind,
+                 COALESCE(NULLIF(TRIM(CONCAT(cc.first_name, ' ', cc.last_name)), ''), cu.display_name, cu.username) AS by_name
+            FROM ticket_comments tc
+            LEFT JOIN customer_contacts cc ON cc.id = tc.customer_contact_id
+            LEFT JOIN users cu ON cu.id = tc.user_id
+           WHERE tc.ticket_id = t.id
+          UNION ALL
+          SELECT COALESCE(te.received_at, te.sent_at, te.created_at),
+                 CASE WHEN te.direction = 'outbound' THEN 'email_out' ELSE 'email_in' END,
+                 COALESCE(NULLIF(te.from_name, ''), te.from_email)
+            FROM ticket_emails te WHERE te.ticket_id = t.id
+        ) x ORDER BY x.at DESC NULLS LAST LIMIT 1
+      ) la ON true
       ${whereClause}
-      ORDER BY t.created_at DESC`;
+      ORDER BY ${orderBy}`;
 
     if (returnAll) {
       // Legacy path: return all matching tickets without pagination
@@ -168,6 +235,12 @@ router.get('/stats', authenticateToken, attachOrganization, async (req, res) => 
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
 
+    const origin = req.query.origin;
+    const originSql = origin === 'monitoring'
+      ? ` AND source IN (${MONITORING_SOURCES_SQL})`
+      : origin === 'customer'
+        ? ` AND (source IS NULL OR source NOT IN (${MONITORING_SOURCES_SQL}))`
+        : '';
     const result = await query(`
       SELECT
         COUNT(*) FILTER (WHERE status = 'open') as open_count,
@@ -177,10 +250,22 @@ router.get('/stats', authenticateToken, attachOrganization, async (req, res) => 
         COUNT(*) FILTER (WHERE status = 'closed') as closed_count,
         COUNT(*) FILTER (WHERE priority = 'critical' AND status NOT IN ('resolved', 'closed')) as critical_count,
         COUNT(*) FILTER (WHERE priority = 'high' AND status NOT IN ('resolved', 'closed')) as high_priority_count,
-        COUNT(*) as total_count
+        COUNT(*) as total_count,
+        COUNT(*) FILTER (WHERE status IN ('open', 'in_progress', 'waiting') AND assigned_to IS NULL) as unassigned_count,
+        COUNT(*) FILTER (WHERE status IN ('open', 'in_progress') AND (
+          sla_resolution_breached = true OR sla_response_breached = true
+          OR (sla_resolution_due IS NOT NULL AND sla_resolution_due < NOW() + INTERVAL '4 hours'))) as sla_risk_count
       FROM tickets
-      WHERE organization_id = $1
+      WHERE organization_id = $1${originSql}
     `, [organizationId]);
+    // Zähler je Herkunft (für die Umschalter „Kundenanfragen | Monitoring“)
+    const originCounts = await query(`
+      SELECT
+        COUNT(*) FILTER (WHERE source IN (${MONITORING_SOURCES_SQL})) AS monitoring_active,
+        COUNT(*) FILTER (WHERE source IS NULL OR source NOT IN (${MONITORING_SOURCES_SQL})) AS customer_active
+      FROM tickets WHERE organization_id = $1 AND status IN ('open', 'in_progress', 'waiting')
+    `, [organizationId]);
+    Object.assign(result.rows[0], originCounts.rows[0]);
 
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
@@ -402,6 +487,37 @@ router.get('/dashboard', authenticateToken, attachOrganization, async (req, res)
 // MUSS vor GET /:id registriert sein, sonst matcht Express 'templates' als
 // Ticket-ID und die Template-Liste liefert immer 404 (war der Grund, warum
 // die Ticket-Templates nie im Frontend ankamen).
+// ---------------------------------------------------------------------------
+// Monitoring-Bereinigung (NinjaOne-Ticket-Flut) — VOR '/:id' registriert
+// ---------------------------------------------------------------------------
+const monitoringCleanupSchema = z.object({
+  mode: z.enum(['merge_duplicates', 'close_severity']),
+  severities: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+  includeWorked: z.boolean().optional(),
+});
+
+router.get('/monitoring/cleanup-preview', authenticateToken, attachOrganization, requireOrgRole('admin'), async (req, res) => {
+  try {
+    const orgReq = req as unknown as OrganizationRequest;
+    res.json({ success: true, data: await previewMonitoringCleanup(orgReq.organization.id) });
+  } catch (error) {
+    logger.error('Error previewing monitoring cleanup:', error);
+    res.status(500).json({ success: false, error: 'Vorschau fehlgeschlagen' });
+  }
+});
+
+router.post('/monitoring/cleanup', authenticateToken, attachOrganization, requireOrgRole('admin'), validate(monitoringCleanupSchema), async (req, res) => {
+  try {
+    const orgReq = req as unknown as OrganizationRequest;
+    const body = monitoringCleanupSchema.parse(req.body);
+    const result = await runMonitoringCleanup(orgReq.organization.id, (req as any).user.id, body);
+    res.json({ success: true, data: result });
+  } catch (error) {
+    logger.error('Error running monitoring cleanup:', error);
+    res.status(500).json({ success: false, error: 'Bereinigung fehlgeschlagen' });
+  }
+});
+
 router.get('/templates', authenticateToken, attachOrganization, async (req, res) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
@@ -465,11 +581,13 @@ router.get('/:id', authenticateToken, attachOrganization, async (req, res) => {
     // Get comments
     const commentsResult = await query(`
       SELECT tc.*,
-        COALESCE(u.display_name, u.username) as author_name,
+        COALESCE(u.display_name, u.username,
+                 NULLIF(TRIM(CONCAT(cc.first_name, ' ', cc.last_name)), ''), cpu.name, cc.email, cpu.email) as author_name,
         agt.name as agent_name
       FROM ticket_comments tc
       LEFT JOIN users u ON tc.user_id = u.id
       LEFT JOIN customer_contacts cc ON tc.customer_contact_id = cc.id
+      LEFT JOIN customer_portal_users cpu ON cpu.id = tc.portal_user_id
       LEFT JOIN api_tokens agt ON agt.id = tc.api_token_id
       WHERE tc.ticket_id = $1
       ORDER BY tc.created_at ASC

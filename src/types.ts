@@ -207,7 +207,7 @@ export type TicketStatus = 'open' | 'in_progress' | 'waiting' | 'resolved' | 'cl
 export type TicketPriority = 'low' | 'normal' | 'high' | 'critical';
 export type TicketResolutionType = 'solved' | 'not_reproducible' | 'duplicate' | 'wont_fix' | 'resolved_itself' | 'workaround';
 
-export type TicketSource = 'manual' | 'portal' | 'email' | 'ninja_alert';
+export type TicketSource = 'manual' | 'portal' | 'email' | 'ninja_alert' | 'ninja_webhook';
 
 export interface Ticket {
   id: string;
@@ -252,6 +252,17 @@ export interface Ticket {
   creatorName?: string;
   assigneeName?: string;
   deviceName?: string;
+  // Liste (Server-Join): SLA nach aktueller Implementierung, Kunde, Monitoring, letzte Aktivität
+  slaResponseDue?: string | null;
+  slaResolutionDue?: string | null;
+  slaResponseBreached?: boolean | null;
+  customerColor?: string | null;
+  customerLogoUrl?: string | null;
+  alertCount?: number | null;
+  lastAlertAt?: string | null;
+  lastActivityAt?: string | null;
+  lastActivityKind?: 'customer_reply' | 'reply' | 'note' | 'email_in' | 'email_out' | null;
+  lastActivityBy?: string | null;
 }
 
 export interface TicketTask {

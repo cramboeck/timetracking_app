@@ -1,13 +1,19 @@
-import { useState, useEffect, forwardRef, useImperativeHandle, useRef } from 'react';
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
-import { Plus, Filter, AlertCircle, Clock, CheckCircle, Pause, X, ChevronRight, Search, Archive, Trash2, Square, CheckSquare, MinusSquare, Mail, Globe, Smartphone, Monitor, User as UserIcon } from 'lucide-react';
-import { Ticket, TicketStatus, TicketPriority, TicketSource, Customer, Project } from '../types';
+import { useState, useEffect, forwardRef, useImperativeHandle, useRef, useMemo } from 'react';
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import {
+  Plus, SlidersHorizontal, AlertCircle, X, Search, Archive, Trash2, Square, CheckSquare, MinusSquare,
+  Mail, MailOpen, MessageSquare, StickyNote, Reply, Monitor, Activity, Sparkles, ArrowUpDown,
+} from 'lucide-react';
+import { Ticket, TicketStatus, TicketPriority, Customer, Project } from '../types';
 import { ticketsApi, organizationsApi } from '../services/api';
-import { SlaStatus } from './SlaStatus';
+import type { TicketOrigin, TicketQuickFilter, TicketSort } from '../services/api';
 import { Button } from './ui';
+import CustomerAvatar from './ui/CustomerAvatar';
 import { SkeletonListItem } from './Skeleton';
 import { useToast, useConfirm } from '../contexts/UIContext';
 import { useAuth } from '../contexts/AuthContext';
+import { relativeTime, remainingTime } from '../utils/relativeTime';
+import { MonitoringCleanupDialog } from './MonitoringCleanupDialog';
 
 export interface TicketListHandle {
   selectNext: () => void;
@@ -24,39 +30,77 @@ interface TicketListProps {
   onCreateTicket: () => void;
 }
 
-interface TicketStats {
-  open_count: number;
-  in_progress_count: number;
-  waiting_count: number;
-  resolved_count: number;
-  closed_count: number;
-  critical_count: number;
-  high_priority_count: number;
-  total_count: number;
+// ---------------------------------------------------------------------------
+// Darstellung
+// ---------------------------------------------------------------------------
+
+export const STATUS_STYLE: Record<TicketStatus, { label: string; dot: string; pill: string }> = {
+  open: { label: 'Offen', dot: 'bg-accent-primary', pill: 'bg-accent-primary/10 text-accent-dark dark:text-accent-primary ring-accent-primary/25' },
+  in_progress: { label: 'In Bearbeitung', dot: 'bg-sky-500', pill: 'bg-sky-50 text-sky-700 ring-sky-600/20 dark:bg-sky-900/30 dark:text-sky-300' },
+  waiting: { label: 'Wartet', dot: 'bg-amber-500', pill: 'bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-900/30 dark:text-amber-300' },
+  resolved: { label: 'Gelöst', dot: 'bg-emerald-500', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-900/30 dark:text-emerald-300' },
+  closed: { label: 'Geschlossen', dot: 'bg-gray-400', pill: 'bg-gray-100 text-gray-600 ring-gray-500/20 dark:bg-dark-200 dark:text-dark-400' },
+  archived: { label: 'Archiviert', dot: 'bg-gray-300', pill: 'bg-gray-50 text-gray-500 ring-gray-400/20 dark:bg-dark-100 dark:text-dark-400' },
+};
+
+export const PRIORITY_STYLE: Record<TicketPriority, { label: string; dot: string; text: string }> = {
+  critical: { label: 'Kritisch', dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400' },
+  high: { label: 'Hoch', dot: 'bg-orange-500', text: 'text-orange-600 dark:text-orange-400' },
+  normal: { label: 'Normal', dot: 'bg-gray-400', text: 'text-gray-600 dark:text-dark-400' },
+  low: { label: 'Niedrig', dot: 'bg-gray-300 dark:bg-dark-300', text: 'text-gray-500 dark:text-dark-400' },
+};
+
+const ACTIVITY_STYLE: Record<string, { label: string; icon: typeof Mail; strong?: boolean }> = {
+  customer_reply: { label: 'Kunde hat geantwortet', icon: MessageSquare, strong: true },
+  email_in: { label: 'E-Mail eingegangen', icon: MailOpen, strong: true },
+  reply: { label: 'Antwort gesendet', icon: Reply },
+  email_out: { label: 'E-Mail gesendet', icon: Mail },
+  note: { label: 'Interne Notiz', icon: StickyNote },
+};
+
+const MONITORING_SOURCES = new Set(['ninja_webhook', 'ninja_alert']);
+
+type QuickChip = 'active' | 'mine' | 'unassigned' | 'critical' | 'sla_risk' | 'customer_replied' | 'waiting' | 'done' | 'all';
+
+const SORT_OPTIONS: { value: TicketSort; label: string }[] = [
+  { value: 'updated_desc', label: 'Zuletzt aktiv' },
+  { value: 'created_desc', label: 'Neueste zuerst' },
+  { value: 'created_asc', label: 'Älteste zuerst' },
+  { value: 'priority', label: 'Priorität' },
+  { value: 'sla', label: 'SLA-Frist' },
+  { value: 'customer', label: 'Kunde' },
+  { value: 'status', label: 'Status' },
+];
+
+const readLs = (k: string, fallback: string) => { try { return localStorage.getItem(k) || fallback; } catch { return fallback; } };
+const writeLs = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+const num = (v: unknown) => Number(v || 0);
+
+function initials(name?: string | null) {
+  if (!name) return '?';
+  const parts = name.trim().split(/\s+/);
+  return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
 }
 
-const statusConfig: Record<TicketStatus, { label: string; color: string; icon: typeof Clock }> = {
-  open: { label: 'Offen', color: 'bg-accent-lighter text-accent-dark dark:bg-accent-primary/40 dark:text-accent-primary', icon: AlertCircle },
-  in_progress: { label: 'In Bearbeitung', color: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200', icon: Clock },
-  waiting: { label: 'Wartend', color: 'bg-accent-lighter text-accent-dark dark:bg-accent-primary/20 dark:text-accent-primary', icon: Pause },
-  resolved: { label: 'Gelöst', color: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200', icon: CheckCircle },
-  closed: { label: 'Geschlossen', color: 'bg-gray-100 text-gray-800 dark:bg-dark-200 dark:text-dark-500', icon: X },
-  archived: { label: 'Archiviert', color: 'bg-gray-100 text-gray-500 dark:bg-dark-100 dark:text-dark-400', icon: Archive },
+/** SLA-Zelle: nächste offene Frist (Erstreaktion, solange keine erfolgt ist, sonst Lösung). */
+function slaInfo(t: Ticket): { label: string; tone: 'red' | 'amber' | 'gray' } | null {
+  if (['resolved', 'closed', 'archived'].includes(t.status)) return null;
+  if (t.slaResolutionBreached || t.slaResponseBreached) return { label: 'verletzt', tone: 'red' };
+  const due = !t.firstResponseAt && t.slaResponseDue ? t.slaResponseDue : t.slaResolutionDue;
+  const r = remainingTime(due ?? null);
+  if (!r) return null;
+  if (r.overdue) return { label: r.label, tone: 'red' };
+  return { label: r.label, tone: r.minutes < 240 ? 'amber' : 'gray' };
+}
+
+const TONE: Record<string, string> = {
+  red: 'text-red-600 dark:text-red-400',
+  amber: 'text-amber-600 dark:text-amber-400',
+  gray: 'text-gray-500 dark:text-dark-400',
 };
 
-const priorityConfig: Record<TicketPriority, { label: string; color: string }> = {
-  low: { label: 'Niedrig', color: 'text-gray-500' },
-  normal: { label: 'Normal', color: 'text-accent-primary' },
-  high: { label: 'Hoch', color: 'text-orange-500' },
-  critical: { label: 'Kritisch', color: 'text-red-500' },
-};
-
-const sourceConfig: Record<TicketSource, { label: string; icon: typeof Mail; color: string }> = {
-  manual: { label: 'Manuell', icon: Globe, color: 'bg-gray-100 text-gray-600 dark:bg-dark-200 dark:text-dark-400' },
-  email: { label: 'E-Mail', icon: Mail, color: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' },
-  ninja_alert: { label: 'NinjaRMM', icon: AlertCircle, color: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300' },
-  portal: { label: 'Portal', icon: Smartphone, color: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300' },
-};
+// Rasterspalten (Kopf + Zeilen identisch)
+const GRID = 'md:grid md:grid-cols-[28px_96px_minmax(0,2.2fr)_minmax(0,1.2fr)_118px_minmax(0,1fr)] lg:grid-cols-[28px_96px_minmax(0,2.2fr)_minmax(0,1.2fr)_118px_90px_minmax(0,0.9fr)_minmax(0,1fr)] xl:grid-cols-[28px_100px_minmax(0,2.4fr)_minmax(0,1.2fr)_118px_90px_minmax(0,0.9fr)_104px_minmax(0,1fr)]';
 
 export const TicketList = forwardRef<TicketListHandle, TicketListProps>(
   ({ customers, onTicketSelect, onCreateTicket }, ref) => {
@@ -65,779 +109,587 @@ export const TicketList = forwardRef<TicketListHandle, TicketListProps>(
   const confirm = useConfirm();
   const { currentUser } = useAuth();
 
-  // Filters
-  const [statusFilter, setStatusFilter] = useState<TicketStatus | ''>('');
+  // Ansicht
+  const [origin, setOriginState] = useState<TicketOrigin | 'all'>(() => readLs('rbf_ticket_origin', 'customer') as TicketOrigin | 'all');
+  const setOrigin = (o: TicketOrigin | 'all') => { setOriginState(o); writeLs('rbf_ticket_origin', o); };
+  const [chip, setChip] = useState<QuickChip>('active');
+  const [sort, setSortState] = useState<TicketSort>(() => readLs('rbf_ticket_sort', 'updated_desc') as TicketSort);
+  const setSort = (s: TicketSort) => { setSortState(s); writeLs('rbf_ticket_sort', s); };
+
+  // Weitere Filter
   const [priorityFilter, setPriorityFilter] = useState<TicketPriority | ''>('');
   const [customerFilter, setCustomerFilter] = useState('');
+  const [assigneeFilter, setAssigneeFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
-  // '' = alle, 'me' = mir zugewiesen, 'none' = unzugewiesen, sonst User-ID
-  const [assigneeFilter, setAssigneeFilter] = useState('');
+  const [showCleanup, setShowCleanup] = useState(false);
 
-  // Bulk selection state
   const [selectedTicketIds, setSelectedTicketIds] = useState<Set<string>>(new Set());
 
-  // Organization members for assignment dropdown
+  const orgQuery = useQuery({
+    queryKey: ['org', 'current'],
+    queryFn: async () => (await organizationsApi.getCurrent()).data,
+    staleTime: 5 * 60_000,
+  });
+  const isOrgAdmin = ['owner', 'admin'].includes(orgQuery.data?.user_role || '');
+
   const membersQuery = useQuery({
     queryKey: ['organization', 'current', 'members'],
     queryFn: async () => {
-      // First get current organization
       const orgRes = await organizationsApi.getCurrent();
       if (!orgRes.success || !orgRes.data?.id) return [];
-      // Then get members
       const membersRes = await organizationsApi.getMembers(orgRes.data.id);
       return membersRes.data || [];
     },
-    // Auch fuer den Bearbeiter-Filter noetig, nicht nur fuer Bulk-Zuweisung
     enabled: selectedTicketIds.size > 0 || showFilters,
-    staleTime: 5 * 60 * 1000, // 5 minutes
+    staleTime: 5 * 60 * 1000,
   });
 
-  // Bulk action mutations
+  // --- Bulk-Aktionen (unverändert) ---
+  const afterBulk = (msg: string) => {
+    queryClient.invalidateQueries({ queryKey: ['tickets'] });
+    showToast(msg, 'success');
+    setSelectedTicketIds(new Set());
+  };
   const bulkStatusMutation = useMutation({
-    mutationFn: async ({ ticketIds, status }: { ticketIds: string[]; status: TicketStatus }) => {
-      return ticketsApi.bulkUpdateStatus(ticketIds, status);
-    },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['tickets'] });
-      showToast(`${data.count} Tickets aktualisiert`, 'success');
-      setSelectedTicketIds(new Set());
-    },
-    onError: () => {
-      showToast('Fehler beim Aktualisieren der Tickets', 'error');
-    },
+    mutationFn: async ({ ticketIds, status }: { ticketIds: string[]; status: TicketStatus }) => ticketsApi.bulkUpdateStatus(ticketIds, status),
+    onSuccess: (d) => afterBulk(`${d.count} Tickets aktualisiert`),
+    onError: () => showToast('Fehler beim Aktualisieren der Tickets', 'error'),
   });
-
   const bulkPriorityMutation = useMutation({
-    mutationFn: async ({ ticketIds, priority }: { ticketIds: string[]; priority: TicketPriority }) => {
-      return ticketsApi.bulkUpdatePriority(ticketIds, priority);
-    },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['tickets'] });
-      showToast(`${data.count} Tickets aktualisiert`, 'success');
-      setSelectedTicketIds(new Set());
-    },
-    onError: () => {
-      showToast('Fehler beim Aktualisieren der Tickets', 'error');
-    },
+    mutationFn: async ({ ticketIds, priority }: { ticketIds: string[]; priority: TicketPriority }) => ticketsApi.bulkUpdatePriority(ticketIds, priority),
+    onSuccess: (d) => afterBulk(`${d.count} Tickets aktualisiert`),
+    onError: () => showToast('Fehler beim Aktualisieren der Tickets', 'error'),
   });
-
   const bulkAssignMutation = useMutation({
-    mutationFn: async ({ ticketIds, assignedToUserId }: { ticketIds: string[]; assignedToUserId: string | null }) => {
-      return ticketsApi.bulkAssign(ticketIds, assignedToUserId);
-    },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['tickets'] });
-      showToast(`${data.count} Tickets zugewiesen`, 'success');
-      setSelectedTicketIds(new Set());
-    },
-    onError: () => {
-      showToast('Fehler beim Zuweisen der Tickets', 'error');
-    },
+    mutationFn: async ({ ticketIds, assignedToUserId }: { ticketIds: string[]; assignedToUserId: string | null }) => ticketsApi.bulkAssign(ticketIds, assignedToUserId),
+    onSuccess: (d) => afterBulk(`${d.count} Tickets zugewiesen`),
+    onError: () => showToast('Fehler beim Zuweisen der Tickets', 'error'),
   });
-
   const bulkArchiveMutation = useMutation({
-    mutationFn: async (ticketIds: string[]) => {
-      return ticketsApi.bulkArchive(ticketIds);
-    },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['tickets'] });
-      showToast(`${data.count} Tickets archiviert`, 'success');
-      setSelectedTicketIds(new Set());
-    },
-    onError: () => {
-      showToast('Fehler beim Archivieren der Tickets', 'error');
-    },
+    mutationFn: async (ticketIds: string[]) => ticketsApi.bulkArchive(ticketIds),
+    onSuccess: (d) => afterBulk(`${d.count} Tickets archiviert`),
+    onError: () => showToast('Fehler beim Archivieren der Tickets', 'error'),
   });
-
   const bulkDeleteMutation = useMutation({
-    mutationFn: async (ticketIds: string[]) => {
-      return ticketsApi.bulkDelete(ticketIds);
-    },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['tickets'] });
-      showToast(`${data.count} Tickets geloescht`, 'success');
-      setSelectedTicketIds(new Set());
-    },
-    onError: () => {
-      showToast('Fehler beim Loeschen der Tickets', 'error');
-    },
+    mutationFn: async (ticketIds: string[]) => ticketsApi.bulkDelete(ticketIds),
+    onSuccess: (d) => afterBulk(`${d.count} Tickets gelöscht`),
+    onError: () => showToast('Fehler beim Löschen der Tickets', 'error'),
   });
-
   const isBulkActionPending = bulkStatusMutation.isPending || bulkPriorityMutation.isPending ||
     bulkAssignMutation.isPending || bulkArchiveMutation.isPending || bulkDeleteMutation.isPending;
-
-  // Bulk action handlers
-  const handleBulkStatusChange = (status: TicketStatus) => {
-    const ticketIds = Array.from(selectedTicketIds);
-    bulkStatusMutation.mutate({ ticketIds, status });
-  };
-
-  const handleBulkPriorityChange = (priority: TicketPriority) => {
-    const ticketIds = Array.from(selectedTicketIds);
-    bulkPriorityMutation.mutate({ ticketIds, priority });
-  };
-
-  const handleBulkAssign = (assignedToUserId: string | null) => {
-    const ticketIds = Array.from(selectedTicketIds);
-    bulkAssignMutation.mutate({ ticketIds, assignedToUserId });
-  };
 
   const handleBulkArchive = async () => {
     const ok = await confirm({
       title: 'Tickets archivieren',
-      message: `Möchten Sie ${selectedTicketIds.size} Ticket${selectedTicketIds.size > 1 ? 's' : ''} wirklich archivieren?`,
-      confirmText: 'Archivieren',
-      variant: 'warning',
+      message: `${selectedTicketIds.size} Ticket${selectedTicketIds.size > 1 ? 's' : ''} wirklich archivieren?`,
+      confirmText: 'Archivieren', variant: 'warning',
     });
-    if (!ok) return;
-    const ticketIds = Array.from(selectedTicketIds);
-    bulkArchiveMutation.mutate(ticketIds);
+    if (ok) bulkArchiveMutation.mutate(Array.from(selectedTicketIds));
   };
-
   const handleBulkDelete = async () => {
     const ok = await confirm({
       title: 'Tickets löschen',
-      message: `Möchten Sie ${selectedTicketIds.size} Ticket${selectedTicketIds.size > 1 ? 's' : ''} wirklich löschen? Diese Aktion kann nicht rückgängig gemacht werden.`,
-      confirmText: 'Löschen',
-      variant: 'danger',
+      message: `${selectedTicketIds.size} Ticket${selectedTicketIds.size > 1 ? 's' : ''} wirklich löschen? Das kann nicht rückgängig gemacht werden.`,
+      confirmText: 'Löschen', variant: 'danger',
     });
-    if (!ok) return;
-    const ticketIds = Array.from(selectedTicketIds);
-    bulkDeleteMutation.mutate(ticketIds);
+    if (ok) bulkDeleteMutation.mutate(Array.from(selectedTicketIds));
   };
 
-  // Toggle selection for a single ticket
-  const toggleTicketSelection = (ticketId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setSelectedTicketIds(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(ticketId)) {
-        newSet.delete(ticketId);
-      } else {
-        newSet.add(ticketId);
-      }
-      return newSet;
-    });
-  };
-
-  // Select/deselect all filtered tickets
-  const toggleSelectAll = () => {
-    if (selectedTicketIds.size === filteredTickets.length) {
-      setSelectedTicketIds(new Set());
-    } else {
-      setSelectedTicketIds(new Set(filteredTickets.map(t => t.id)));
-    }
-  };
-
-  // Get selection state for header checkbox
-  const getSelectAllState = (): 'none' | 'some' | 'all' => {
-    if (selectedTicketIds.size === 0) return 'none';
-    if (selectedTicketIds.size === filteredTickets.length) return 'all';
-    return 'some';
-  };
-
-  // Keyboard navigation state
+  // --- Suche (entprellt) ---
   const [selectedIndex, setSelectedIndex] = useState<number>(-1);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const ticketListContainerRef = useRef<HTMLDivElement>(null);
-
-  // Debounce search input
   useEffect(() => {
-    if (searchQuery.length < 2) {
-      setDebouncedSearch('');
-      return;
-    }
+    if (searchQuery.length < 2) { setDebouncedSearch(''); return; }
     const timer = setTimeout(() => setDebouncedSearch(searchQuery), 300);
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const filters = {
-    status: statusFilter || undefined,
-    priority: priorityFilter || undefined,
-    customerId: customerFilter || undefined,
-    assignedTo: assigneeFilter === 'me' ? currentUser?.id : (assigneeFilter || undefined),
-  };
+  // --- Filter → API ---
+  const filters = useMemo(() => {
+    const f: Parameters<typeof ticketsApi.getAll>[0] = { sort };
+    if (origin !== 'all') f.origin = origin;
+    const quickMap: Partial<Record<QuickChip, TicketQuickFilter>> = { critical: 'critical', sla_risk: 'sla_risk', customer_replied: 'customer_replied' };
+    if (quickMap[chip]) f.quick = quickMap[chip];
+    if (chip === 'waiting') f.status = 'waiting';
+    else if (chip === 'done') f.status = 'resolved';
+    else if (chip !== 'all' && !quickMap[chip]) f.status = 'active';
+    if (chip === 'mine') f.assignedTo = currentUser?.id;
+    if (chip === 'unassigned') f.assignedTo = 'none';
+    if (priorityFilter) f.priority = priorityFilter;
+    if (customerFilter) f.customerId = customerFilter;
+    if (assigneeFilter) f.assignedTo = assigneeFilter === 'me' ? currentUser?.id : assigneeFilter;
+    return f;
+  }, [origin, chip, sort, priorityFilter, customerFilter, assigneeFilter, currentUser?.id]);
 
-  const ticketsQuery = useQuery({
+  const ticketsQuery = useInfiniteQuery({
     queryKey: ['tickets', 'list', filters],
-    queryFn: async () => {
-      const res = await ticketsApi.getAll(filters);
-      return (res.data || []) as Ticket[];
-    },
+    queryFn: async ({ pageParam }) => ticketsApi.getAll({ ...filters, page: pageParam }),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last.pagination?.hasMore ? last.pagination.page + 1 : undefined),
+    placeholderData: keepPreviousData,
   });
 
   const statsQuery = useQuery({
-    queryKey: ['tickets', 'stats'],
-    queryFn: async () => {
-      const res = await ticketsApi.getStats();
-      return (res.data || null) as TicketStats | null;
-    },
+    queryKey: ['tickets', 'stats', origin],
+    queryFn: async () => (await ticketsApi.getStats(origin === 'all' ? undefined : origin)).data ?? null,
   });
 
   const searchQueryResult = useQuery({
-    queryKey: ['tickets', 'search', debouncedSearch, filters],
-    queryFn: async () => {
-      const res = await ticketsApi.search(debouncedSearch, filters);
-      return (res.data || []) as Ticket[];
-    },
+    queryKey: ['tickets', 'search', debouncedSearch, priorityFilter, customerFilter],
+    queryFn: async () => (await ticketsApi.search(debouncedSearch, {
+      priority: priorityFilter || undefined, customerId: customerFilter || undefined,
+    })).data || [],
     enabled: debouncedSearch.length >= 2,
     placeholderData: keepPreviousData,
   });
 
-  const tickets = ticketsQuery.data ?? [];
+  const pages = ticketsQuery.data?.pages ?? [];
+  const tickets = pages.flatMap(p => p.data || []);
+  const total = pages[0]?.pagination?.total ?? tickets.length;
   const stats = statsQuery.data ?? null;
   const loading = ticketsQuery.isLoading;
   const error = ticketsQuery.error ? 'Fehler beim Laden der Tickets' : null;
-  const searchResults = debouncedSearch.length >= 2 ? searchQueryResult.data ?? null : null;
+  const searchResults = debouncedSearch.length >= 2 ? (searchQueryResult.data as Ticket[] | undefined) ?? null : null;
   const isSearching = searchQueryResult.isFetching && debouncedSearch.length >= 2;
-  const loadData = () => {
-    ticketsQuery.refetch();
-    statsQuery.refetch();
-  };
 
-  // Filter tickets by search query and archived status
   const filteredTickets = (searchResults || tickets).filter(ticket => {
-    // Filter out archived tickets unless showArchived is true or statusFilter is 'archived'
-    if (ticket.status === 'archived' && !showArchived && statusFilter !== 'archived') {
-      return false;
+    if (ticket.status === 'archived' && !showArchived) return false;
+    if (searchResults && origin !== 'all') {
+      const isMon = MONITORING_SOURCES.has(ticket.source || '');
+      if (origin === 'monitoring' ? !isMon : isMon) return false;
     }
-
-    // If server search is active and returned results, don't filter locally
-    if (searchResults) return true;
-
-    if (!searchQuery) return true;
-    const query = searchQuery.toLowerCase();
-    return (
-      ticket.title.toLowerCase().includes(query) ||
-      ticket.ticketNumber.toLowerCase().includes(query) ||
-      ticket.description?.toLowerCase().includes(query)
-    );
+    return true;
   });
 
-  const getCustomerName = (customerId?: string | null) => {
-    if (!customerId) return 'Intern';
-    return customers.find(c => c.id === customerId)?.name || 'Unbekannt';
-  };
+  const getCustomer = (customerId?: string | null) => customers.find(c => c.id === customerId);
 
-  const formatDate = (dateString: string) => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString('de-DE', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
+  const toggleTicketSelection = (ticketId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedTicketIds(prev => {
+      const n = new Set(prev);
+      if (n.has(ticketId)) n.delete(ticketId); else n.add(ticketId);
+      return n;
     });
   };
+  const toggleSelectAll = () => {
+    setSelectedTicketIds(selectedTicketIds.size === filteredTickets.length ? new Set() : new Set(filteredTickets.map(t => t.id)));
+  };
+  const selectAllState: 'none' | 'some' | 'all' =
+    selectedTicketIds.size === 0 ? 'none' : selectedTicketIds.size === filteredTickets.length ? 'all' : 'some';
 
+  const advancedActive = !!(priorityFilter || customerFilter || assigneeFilter || showArchived);
   const clearFilters = () => {
-    setStatusFilter('');
-    setPriorityFilter('');
-    setCustomerFilter('');
-    setSearchQuery('');
-    setDebouncedSearch('');
-    setShowArchived(false);
+    setPriorityFilter(''); setCustomerFilter(''); setAssigneeFilter(''); setSearchQuery(''); setDebouncedSearch(''); setShowArchived(false); setChip('active');
   };
 
-  const hasActiveFilters = statusFilter || priorityFilter || customerFilter || assigneeFilter || searchQuery || showArchived;
-
-  // Expose keyboard navigation methods via ref
   useImperativeHandle(ref, () => ({
-    selectNext: () => {
-      setSelectedIndex(prev => {
-        const newIndex = Math.min(prev + 1, filteredTickets.length - 1);
-        // Scroll selected ticket into view
-        setTimeout(() => {
-          const container = ticketListContainerRef.current;
-          const selected = container?.querySelector(`[data-ticket-index="${newIndex}"]`);
-          selected?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }, 0);
-        return newIndex;
-      });
-    },
-    selectPrev: () => {
-      setSelectedIndex(prev => {
-        const newIndex = Math.max(prev - 1, 0);
-        setTimeout(() => {
-          const container = ticketListContainerRef.current;
-          const selected = container?.querySelector(`[data-ticket-index="${newIndex}"]`);
-          selected?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }, 0);
-        return newIndex;
-      });
-    },
+    selectNext: () => setSelectedIndex(prev => {
+      const n = Math.min(prev + 1, filteredTickets.length - 1);
+      setTimeout(() => ticketListContainerRef.current?.querySelector(`[data-ticket-index="${n}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 0);
+      return n;
+    }),
+    selectPrev: () => setSelectedIndex(prev => {
+      const n = Math.max(prev - 1, 0);
+      setTimeout(() => ticketListContainerRef.current?.querySelector(`[data-ticket-index="${n}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 0);
+      return n;
+    }),
     openSelected: () => {
-      if (selectedIndex >= 0 && selectedIndex < filteredTickets.length) {
-        onTicketSelect(filteredTickets[selectedIndex]);
-      }
+      if (selectedIndex >= 0 && selectedIndex < filteredTickets.length) onTicketSelect(filteredTickets[selectedIndex]);
     },
-    focusSearch: () => {
-      searchInputRef.current?.focus();
-    },
-    getSelectedTicketId: () => {
-      if (selectedIndex >= 0 && selectedIndex < filteredTickets.length) {
-        return filteredTickets[selectedIndex].id;
-      }
-      return null;
-    },
+    focusSearch: () => searchInputRef.current?.focus(),
+    getSelectedTicketId: () => (selectedIndex >= 0 && selectedIndex < filteredTickets.length ? filteredTickets[selectedIndex].id : null),
   }), [filteredTickets, selectedIndex, onTicketSelect]);
 
-  // Reset selection when tickets change
   useEffect(() => {
     setSelectedIndex(-1);
-    // Also clear bulk selection when filters change
     setSelectedTicketIds(new Set());
-  }, [tickets, searchResults, statusFilter, priorityFilter, customerFilter]);
+  }, [filters, searchResults]);
+
+  // Chips mit Zählern
+  const chips: { id: QuickChip; label: string; count?: number; tone?: string }[] = [
+    { id: 'active', label: 'Aktiv', count: stats ? num(stats.open_count) + num(stats.in_progress_count) + num(stats.waiting_count) : undefined },
+    { id: 'mine', label: 'Meine' },
+    { id: 'unassigned', label: 'Nicht zugewiesen', count: stats ? num(stats.unassigned_count) : undefined },
+    { id: 'customer_replied', label: 'Kunde hat geantwortet' },
+    { id: 'critical', label: 'Kritisch & Hoch', count: stats ? num(stats.critical_count) + num(stats.high_priority_count) : undefined, tone: 'red' },
+    { id: 'sla_risk', label: 'SLA gefährdet', count: stats ? num(stats.sla_risk_count) : undefined, tone: 'amber' },
+    { id: 'waiting', label: 'Wartet', count: stats ? num(stats.waiting_count) : undefined },
+    { id: 'done', label: 'Gelöst' },
+    { id: 'all', label: 'Alle' },
+  ];
+
+  const originTabs: { id: TicketOrigin | 'all'; label: string; count?: number }[] = [
+    { id: 'customer', label: 'Kundenanfragen', count: stats ? num(stats.customer_active) : undefined },
+    { id: 'monitoring', label: 'Monitoring', count: stats ? num(stats.monitoring_active) : undefined },
+    { id: 'all', label: 'Alle' },
+  ];
+
+  const selectCls = 'w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-dark-border bg-gray-50 dark:bg-dark-200 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-4 focus:ring-accent-primary/15 focus:border-accent-primary';
 
   return (
     <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="flex-shrink-0 p-4 sm:p-6 border-b border-gray-200 dark:border-dark-border">
-        <div className="flex items-center justify-between mb-4">
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white">Tickets</h1>
-          <Button
-            onClick={onCreateTicket}
-            variant="primary"
-            icon={<Plus size={20} />}
-          >
+      {/* ===== Kopf ===== */}
+      <div className="flex-shrink-0 px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-gray-200 dark:border-dark-border space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">Tickets</h1>
+          <div className="order-last sm:order-none w-full sm:w-auto inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-dark-200" role="tablist" aria-label="Herkunft">
+            {originTabs.map(t => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={origin === t.id}
+                onClick={() => setOrigin(t.id)}
+                className={`flex-1 sm:flex-none justify-center px-2.5 sm:px-3 py-1.5 rounded-md text-sm font-medium inline-flex items-center gap-1.5 transition-colors ${origin === t.id
+                  ? 'bg-white dark:bg-dark-100 text-gray-900 dark:text-white shadow-sm'
+                  : 'text-gray-600 dark:text-dark-400 hover:text-gray-900 dark:hover:text-white'}`}
+              >
+                {t.id === 'monitoring' && <Activity size={14} />}
+                {t.label}
+                {t.count !== undefined && (
+                  <span className="tabular-nums text-xs text-gray-500 dark:text-dark-400">{t.count}</span>
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="flex-1" />
+          {origin === 'monitoring' && isOrgAdmin && (
+            <Button variant="secondary" size="sm" icon={<Sparkles size={15} />} onClick={() => setShowCleanup(true)}>
+              <span className="hidden sm:inline">Aufräumen</span>
+            </Button>
+          )}
+          <Button onClick={onCreateTicket} variant="primary" size="sm" icon={<Plus size={16} />}>
             <span className="hidden sm:inline">Neues Ticket</span>
           </Button>
         </div>
 
-        {/* Stats Cards */}
-        {stats && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4 mb-4">
-            <div className="bg-accent-light dark:bg-accent-primary/30 rounded-lg p-3">
-              <div className="text-2xl font-bold text-accent-primary dark:text-accent-primary">{stats.open_count}</div>
-              <div className="text-sm text-accent-primary dark:text-accent-primary">Offen</div>
-            </div>
-            <div className="bg-yellow-50 dark:bg-yellow-900/30 rounded-lg p-3">
-              <div className="text-2xl font-bold text-yellow-600 dark:text-yellow-400">{stats.in_progress_count}</div>
-              <div className="text-sm text-yellow-600 dark:text-yellow-400">In Bearbeitung</div>
-            </div>
-            <div className="bg-red-50 dark:bg-red-900/30 rounded-lg p-3">
-              <div className="text-2xl font-bold text-red-600 dark:text-red-400">{stats.critical_count}</div>
-              <div className="text-sm text-red-600 dark:text-red-400">Kritisch</div>
-            </div>
-            <div className="bg-green-50 dark:bg-green-900/30 rounded-lg p-3">
-              <div className="text-2xl font-bold text-green-600 dark:text-green-400">{stats.resolved_count}</div>
-              <div className="text-sm text-green-600 dark:text-green-400">Gelöst</div>
-            </div>
-          </div>
-        )}
+        {/* Schnellfilter */}
+        <div className="flex gap-1.5 overflow-x-auto scrollbar-hide -mx-1 px-1" data-no-swipe>
+          {chips.map(c => {
+            const active = chip === c.id;
+            const countTone = c.tone === 'red' && c.count ? 'text-red-600 dark:text-red-400' : c.tone === 'amber' && c.count ? 'text-amber-600 dark:text-amber-400' : '';
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setChip(c.id)}
+                aria-pressed={active}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm border transition-colors ${active
+                  ? 'bg-gray-900 text-white border-gray-900 dark:bg-white dark:text-gray-900 dark:border-white'
+                  : 'bg-white dark:bg-dark-100 text-gray-700 dark:text-dark-500 border-gray-200 dark:border-dark-border hover:border-gray-300'}`}
+              >
+                {c.label}
+                {c.count !== undefined && c.count > 0 && (
+                  <span className={`tabular-nums text-xs ${active ? 'opacity-80' : countTone || 'text-gray-500 dark:text-dark-400'}`}>{c.count}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
 
-        {/* Search and Filter */}
+        {/* Suche, Sortierung, Filter */}
         <div className="flex gap-2">
-          <div className="flex-1 relative">
+          <div className="flex-1 relative min-w-0">
             {isSearching ? (
               <div className="absolute left-3 top-1/2 -translate-y-1/2">
-                <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-accent-primary"></div>
+                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-accent-primary" />
               </div>
             ) : (
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={20} />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={17} />
             )}
             <input
               ref={searchInputRef}
               type="text"
-              placeholder="Tickets durchsuchen (auch in Kommentaren und Tags)..."
+              placeholder="Suchen: Nummer, Betreff, Kommentar, Tag …"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 rounded-lg border border-gray-300 dark:border-dark-border bg-white dark:bg-dark-100 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent-primary"
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 dark:border-dark-border bg-gray-50 dark:bg-dark-200 text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:bg-white dark:focus:bg-dark-100 focus:ring-4 focus:ring-accent-primary/15 focus:border-accent-primary"
             />
-            {searchQuery.length >= 2 && searchResults && (
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400">
-                {searchResults.length} Ergebnis{searchResults.length !== 1 ? 'se' : ''}
-              </span>
-            )}
           </div>
+          <label className="relative hidden sm:block">
+            <span className="sr-only">Sortierung</span>
+            <ArrowUpDown size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as TicketSort)}
+              className="h-full pl-8 pr-8 py-2 rounded-xl border border-gray-200 dark:border-dark-border bg-white dark:bg-dark-100 text-sm text-gray-700 dark:text-dark-500 focus:outline-none focus:ring-4 focus:ring-accent-primary/15"
+            >
+              {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
           <button
+            type="button"
             onClick={() => setShowFilters(!showFilters)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-lg border ${
-              hasActiveFilters
-                ? 'border-accent-primary bg-accent-primary/10 text-accent-primary'
-                : 'border-gray-300 dark:border-dark-border text-gray-700 dark:text-dark-500'
-            }`}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-sm ${advancedActive
+              ? 'border-accent-primary bg-accent-primary/10 text-accent-primary'
+              : 'border-gray-200 dark:border-dark-border text-gray-700 dark:text-dark-500 bg-white dark:bg-dark-100'}`}
           >
-            <Filter size={20} />
+            <SlidersHorizontal size={16} />
             <span className="hidden sm:inline">Filter</span>
           </button>
         </div>
 
-        {/* Filter Panel */}
         {showFilters && (
-          <div className="mt-4 p-4 bg-gray-50 dark:bg-dark-100 rounded-lg space-y-3">
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-dark-100 border border-gray-100 dark:border-dark-border space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-dark-500 mb-1">Status</label>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as TicketStatus | '')}
-                  className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-dark-border bg-white dark:bg-dark-200 text-gray-900 dark:text-white"
-                >
-                  <option value="">Alle Status</option>
-                  {Object.entries(statusConfig).map(([key, { label }]) => (
-                    <option key={key} value={key}>{label}</option>
-                  ))}
+              <label className="block text-xs font-medium text-gray-600 dark:text-dark-400">Priorität
+                <select value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value as TicketPriority | '')} className={`${selectCls} mt-1`}>
+                  <option value="">Alle</option>
+                  {(Object.keys(PRIORITY_STYLE) as TicketPriority[]).map(k => <option key={k} value={k}>{PRIORITY_STYLE[k].label}</option>)}
                 </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-dark-500 mb-1">Priorität</label>
-                <select
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value as TicketPriority | '')}
-                  className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-dark-border bg-white dark:bg-dark-200 text-gray-900 dark:text-white"
-                >
-                  <option value="">Alle Prioritäten</option>
-                  {Object.entries(priorityConfig).map(([key, { label }]) => (
-                    <option key={key} value={key}>{label}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-dark-500 mb-1">Kunde</label>
-                <select
-                  value={customerFilter}
-                  onChange={(e) => setCustomerFilter(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-dark-border bg-white dark:bg-dark-200 text-gray-900 dark:text-white"
-                >
+              </label>
+              <label className="block text-xs font-medium text-gray-600 dark:text-dark-400">Kunde
+                <select value={customerFilter} onChange={(e) => setCustomerFilter(e.target.value)} className={`${selectCls} mt-1`}>
                   <option value="">Alle Kunden</option>
                   <option value="none">— Interne Tickets —</option>
-                  {customers.map(customer => (
-                    <option key={customer.id} value={customer.id}>{customer.name}</option>
+                  {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </label>
+              <label className="block text-xs font-medium text-gray-600 dark:text-dark-400">Bearbeiter
+                <select value={assigneeFilter} onChange={(e) => setAssigneeFilter(e.target.value)} className={`${selectCls} mt-1`}>
+                  <option value="">Alle</option>
+                  <option value="me">Ich</option>
+                  <option value="none">Nicht zugewiesen</option>
+                  {(membersQuery.data || []).filter(m => m.user_id !== currentUser?.id).map(m => (
+                    <option key={m.user_id} value={m.user_id}>{m.display_name || m.username}</option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-dark-500 mb-1">Bearbeiter</label>
-                <select
-                  value={assigneeFilter}
-                  onChange={(e) => setAssigneeFilter(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-dark-border bg-white dark:bg-dark-200 text-gray-900 dark:text-white"
-                >
-                  <option value="">Alle Bearbeiter</option>
-                  <option value="me">Meine Tickets</option>
-                  <option value="none">Nicht zugewiesen</option>
-                  {(membersQuery.data || [])
-                    .filter(m => m.user_id !== currentUser?.id)
-                    .map(m => (
-                      <option key={m.user_id} value={m.user_id}>{m.display_name || m.username}</option>
-                    ))}
+              </label>
+              <label className="block text-xs font-medium text-gray-600 dark:text-dark-400 sm:hidden">Sortierung
+                <select value={sort} onChange={(e) => setSort(e.target.value as TicketSort)} className={`${selectCls} mt-1`}>
+                  {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
-              </div>
+              </label>
             </div>
             <div className="flex items-center justify-between">
               <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-dark-500">
-                <input
-                  type="checkbox"
-                  checked={showArchived}
-                  onChange={(e) => setShowArchived(e.target.checked)}
-                  className="rounded border-gray-300 dark:border-dark-border"
-                />
-                Archivierte Tickets anzeigen
+                <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} className="rounded border-gray-300 dark:border-dark-border" />
+                Archivierte anzeigen
               </label>
-              {hasActiveFilters && (
-                <Button
-                  onClick={clearFilters}
-                  variant="ghost"
-                  size="sm"
-                >
-                  Filter zurücksetzen
-                </Button>
+              {(advancedActive || chip !== 'active' || searchQuery) && (
+                <Button onClick={clearFilters} variant="ghost" size="sm">Zurücksetzen</Button>
               )}
             </div>
           </div>
         )}
       </div>
 
-      {/* Bulk Action Toolbar - Sticky at top when tickets are selected */}
+      {/* ===== Mehrfachauswahl ===== */}
       {selectedTicketIds.size > 0 && (
-        <div className="flex-shrink-0 sticky top-0 z-10 bg-accent-primary/10 dark:bg-accent-primary/20 border-b border-accent-primary/30 p-3 sm:p-4">
+        <div className="flex-shrink-0 sticky top-0 z-10 bg-gray-900 text-white dark:bg-dark-200 px-4 sm:px-6 py-2.5">
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            {/* Selection info */}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={toggleSelectAll}
-                className="p-1 rounded hover:bg-accent-primary/20 transition-colors"
-                title="Alle abwählen"
+            <button type="button" onClick={() => setSelectedTicketIds(new Set())} className="p-1 rounded hover:bg-white/10" title="Auswahl aufheben">
+              <X size={16} />
+            </button>
+            <span className="text-sm font-medium">{selectedTicketIds.size} ausgewählt</span>
+            <div className="h-4 w-px bg-white/20 hidden sm:block" />
+            {[
+              { ph: 'Status', opts: (Object.keys(STATUS_STYLE) as TicketStatus[]).map(k => [k, STATUS_STYLE[k].label]), on: (v: string) => bulkStatusMutation.mutate({ ticketIds: Array.from(selectedTicketIds), status: v as TicketStatus }) },
+              { ph: 'Priorität', opts: (Object.keys(PRIORITY_STYLE) as TicketPriority[]).map(k => [k, PRIORITY_STYLE[k].label]), on: (v: string) => bulkPriorityMutation.mutate({ ticketIds: Array.from(selectedTicketIds), priority: v as TicketPriority }) },
+              { ph: 'Zuweisen', opts: [['unassign', 'Zuweisung entfernen'], ...(membersQuery.data || []).map(m => [m.user_id, m.display_name || m.username])], on: (v: string) => bulkAssignMutation.mutate({ ticketIds: Array.from(selectedTicketIds), assignedToUserId: v === 'unassign' ? null : v }) },
+            ].map(sel => (
+              <select
+                key={sel.ph}
+                defaultValue=""
+                disabled={isBulkActionPending}
+                onChange={(e) => { if (e.target.value) sel.on(e.target.value); e.target.value = ''; }}
+                className="px-2 py-1 text-sm rounded-lg bg-white/10 border border-white/20 text-white focus:outline-none"
               >
-                <X size={18} className="text-accent-primary" />
-              </button>
-              <span className="text-sm font-medium text-accent-primary">
-                {selectedTicketIds.size} ausgewählt
-              </span>
-            </div>
-
-            <div className="h-5 w-px bg-accent-primary/30 hidden sm:block" />
-
-            {/* Status dropdown */}
-            <select
-              onChange={(e) => {
-                if (e.target.value) handleBulkStatusChange(e.target.value as TicketStatus);
-                e.target.value = '';
-              }}
-              disabled={isBulkActionPending}
-              className="px-2 py-1 text-sm rounded-lg border border-accent-primary/30 bg-white dark:bg-dark-200 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent-primary"
-              defaultValue=""
-            >
-              <option value="" disabled>Status ändern</option>
-              {Object.entries(statusConfig).map(([key, { label }]) => (
-                <option key={key} value={key}>{label}</option>
-              ))}
-            </select>
-
-            {/* Priority dropdown */}
-            <select
-              onChange={(e) => {
-                if (e.target.value) handleBulkPriorityChange(e.target.value as TicketPriority);
-                e.target.value = '';
-              }}
-              disabled={isBulkActionPending}
-              className="px-2 py-1 text-sm rounded-lg border border-accent-primary/30 bg-white dark:bg-dark-200 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent-primary"
-              defaultValue=""
-            >
-              <option value="" disabled>Priorität ändern</option>
-              {Object.entries(priorityConfig).map(([key, { label }]) => (
-                <option key={key} value={key}>{label}</option>
-              ))}
-            </select>
-
-            {/* Assign dropdown */}
-            <select
-              onChange={(e) => {
-                if (e.target.value === 'unassign') {
-                  handleBulkAssign(null);
-                } else if (e.target.value) {
-                  handleBulkAssign(e.target.value);
-                }
-                e.target.value = '';
-              }}
-              disabled={isBulkActionPending}
-              className="px-2 py-1 text-sm rounded-lg border border-accent-primary/30 bg-white dark:bg-dark-200 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent-primary"
-              defaultValue=""
-            >
-              <option value="" disabled>Zuweisen</option>
-              <option value="unassign">Zuweisung entfernen</option>
-              {membersQuery.data?.map((member) => (
-                <option key={member.user_id} value={member.user_id}>
-                  {member.display_name || member.username}
-                </option>
-              ))}
-            </select>
-
-            <div className="h-5 w-px bg-accent-primary/30 hidden sm:block" />
-
-            {/* Archive button */}
-            <Button
-              onClick={handleBulkArchive}
-              variant="ghost"
-              size="sm"
-              disabled={isBulkActionPending}
-              icon={<Archive size={16} />}
-              className="text-yellow-600 dark:text-yellow-400 hover:bg-yellow-100 dark:hover:bg-yellow-900/30"
-            >
-              <span className="hidden sm:inline">Archivieren</span>
-            </Button>
-
-            {/* Delete button */}
-            <Button
-              onClick={handleBulkDelete}
-              variant="ghost"
-              size="sm"
-              disabled={isBulkActionPending}
-              icon={<Trash2 size={16} />}
-              className="text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/30"
-            >
-              <span className="hidden sm:inline">Löschen</span>
-            </Button>
-
-            {isBulkActionPending && (
-              <div className="ml-auto">
-                <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-accent-primary"></div>
-              </div>
-            )}
+                <option value="" disabled>{sel.ph}</option>
+                {sel.opts.map(([v, l]) => <option key={v} value={v} className="text-gray-900">{l}</option>)}
+              </select>
+            ))}
+            <div className="flex-1" />
+            <button type="button" onClick={handleBulkArchive} disabled={isBulkActionPending} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm hover:bg-white/10">
+              <Archive size={15} /><span className="hidden sm:inline">Archivieren</span>
+            </button>
+            <button type="button" onClick={handleBulkDelete} disabled={isBulkActionPending} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm text-red-300 hover:bg-white/10">
+              <Trash2 size={15} /><span className="hidden sm:inline">Löschen</span>
+            </button>
           </div>
         </div>
       )}
 
-      {/* Ticket List */}
-      <div ref={ticketListContainerRef} className="flex-1 overflow-y-auto p-4 sm:p-6">
+      {/* ===== Liste ===== */}
+      <div ref={ticketListContainerRef} className="flex-1 overflow-y-auto">
         {loading ? (
-          <div className="space-y-2 sm:space-y-3" aria-busy="true" aria-label="Tickets werden geladen">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <SkeletonListItem key={i} />
-            ))}
+          <div className="p-4 sm:p-6 space-y-2" aria-busy="true" aria-label="Tickets werden geladen">
+            {Array.from({ length: 6 }).map((_, i) => <SkeletonListItem key={i} />)}
           </div>
         ) : error ? (
-          <div className="text-center text-red-500 py-8">
-            <AlertCircle className="mx-auto mb-2" size={32} />
+          <div className="text-center text-red-500 py-10">
+            <AlertCircle className="mx-auto mb-2" size={28} />
             <p>{error}</p>
-            <Button onClick={loadData} variant="ghost" size="sm" className="mt-2">
-              Erneut versuchen
-            </Button>
+            <Button onClick={() => { ticketsQuery.refetch(); statsQuery.refetch(); }} variant="ghost" size="sm" className="mt-2">Erneut versuchen</Button>
           </div>
         ) : filteredTickets.length === 0 ? (
-          <div className="text-center text-gray-500 dark:text-dark-400 py-8">
-            <p className="mb-2">
-              {hasActiveFilters
-                ? 'Keine Tickets mit diesen Filtern gefunden'
-                : 'Noch keine Tickets vorhanden'}
+          <div className="text-center text-gray-500 dark:text-dark-400 py-14 px-4">
+            <p className="font-medium text-gray-700 dark:text-dark-500">Keine Tickets in dieser Ansicht</p>
+            <p className="text-sm mt-1">
+              {chip !== 'all' || advancedActive || searchQuery ? 'Filter anpassen oder „Alle“ wählen.' : 'Lege das erste Ticket an.'}
             </p>
-            {!hasActiveFilters && (
-              <Button
-                onClick={onCreateTicket}
-                variant="ghost"
-              >
-                Erstes Ticket erstellen
-              </Button>
-            )}
           </div>
         ) : (
-          <div className="space-y-3">
-            {/* Select All Header */}
-            {filteredTickets.length > 0 && (
-              <div className="flex items-center gap-3 px-2 py-1">
-                <button
-                  onClick={toggleSelectAll}
-                  className="p-1 rounded hover:bg-gray-100 dark:hover:bg-dark-200 transition-colors"
-                  title={getSelectAllState() === 'all' ? 'Alle abwählen' : 'Alle auswählen'}
-                >
-                  {getSelectAllState() === 'none' && (
-                    <Square size={18} className="text-gray-400" />
-                  )}
-                  {getSelectAllState() === 'some' && (
-                    <MinusSquare size={18} className="text-accent-primary" />
-                  )}
-                  {getSelectAllState() === 'all' && (
-                    <CheckSquare size={18} className="text-accent-primary" />
-                  )}
-                </button>
-                <span className="text-sm text-gray-500 dark:text-dark-400">
-                  {filteredTickets.length} Ticket{filteredTickets.length !== 1 ? 's' : ''}
-                </span>
+          <div className="md:px-6 md:pb-6">
+            {/* Tabellenkopf (Desktop) */}
+            <div className={`hidden ${GRID} items-center gap-3 px-3 py-2 sticky top-0 z-[5] bg-gray-50/95 dark:bg-dark-50/95 backdrop-blur border-b border-gray-200 dark:border-dark-border text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-dark-400`}>
+              <button type="button" onClick={toggleSelectAll} className="p-0.5" title={selectAllState === 'all' ? 'Alle abwählen' : 'Alle auswählen'}>
+                {selectAllState === 'none' && <Square size={16} className="text-gray-400" />}
+                {selectAllState === 'some' && <MinusSquare size={16} className="text-accent-primary" />}
+                {selectAllState === 'all' && <CheckSquare size={16} className="text-accent-primary" />}
+              </button>
+              <span>Nummer</span>
+              <span>Betreff</span>
+              <span>Kunde</span>
+              <span>Status</span>
+              <span className="hidden lg:block">Priorität</span>
+              <span className="hidden lg:block">Bearbeiter</span>
+              <span className="hidden xl:block">SLA</span>
+              <span>Letzte Aktivität</span>
+            </div>
+
+            <div className="divide-y divide-gray-100 dark:divide-dark-border md:border-x md:border-b md:border-gray-200 md:dark:border-dark-border md:rounded-b-xl bg-white dark:bg-dark-100">
+              {filteredTickets.map((ticket, index) => {
+                const status = STATUS_STYLE[ticket.status] || STATUS_STYLE.open;
+                const prio = PRIORITY_STYLE[ticket.priority] || PRIORITY_STYLE.normal;
+                const customer = getCustomer(ticket.customerId);
+                const customerName = ticket.customerId ? (ticket.customerName || customer?.name || 'Unbekannt') : 'Intern';
+                const act = ticket.lastActivityKind ? ACTIVITY_STYLE[ticket.lastActivityKind] : null;
+                const ActIcon = act?.icon;
+                const attention = !!act?.strong && !['resolved', 'closed', 'archived'].includes(ticket.status);
+                const sla = slaInfo(ticket);
+                const isMon = MONITORING_SOURCES.has(ticket.source || '');
+                const isKeyboardSelected = index === selectedIndex;
+                const isChecked = selectedTicketIds.has(ticket.id);
+                const activityAt = ticket.lastActivityAt || ticket.lastAlertAt || ticket.createdAt;
+
+                return (
+                  <div
+                    key={ticket.id}
+                    data-ticket-index={index}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onTicketSelect(ticket)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') onTicketSelect(ticket); }}
+                    className={`group relative cursor-pointer transition-colors ${GRID} md:items-center md:gap-3 px-4 md:px-3 py-3 md:py-2.5 ${
+                      isKeyboardSelected ? 'bg-accent-primary/5 ring-2 ring-inset ring-accent-primary/40'
+                        : isChecked ? 'bg-accent-primary/5' : 'hover:bg-gray-50 dark:hover:bg-dark-200/60'
+                    } ${ticket.status === 'archived' ? 'opacity-60' : ''}`}
+                  >
+                    {attention && <span className="absolute left-0 top-0 bottom-0 w-0.5 bg-accent-primary" aria-hidden />}
+
+                    {/* Checkbox (Desktop) */}
+                    <button type="button" onClick={(e) => toggleTicketSelection(ticket.id, e)} className="hidden md:block p-0.5" aria-label="Auswählen">
+                      {isChecked ? <CheckSquare size={16} className="text-accent-primary" /> : <Square size={16} className="text-gray-300 group-hover:text-gray-400" />}
+                    </button>
+
+                    {/* Nummer */}
+                    <span className="hidden md:block font-mono text-xs text-gray-500 dark:text-dark-400 truncate">{ticket.ticketNumber}</span>
+
+                    {/* Betreff */}
+                    <div className="min-w-0">
+                      {/* Mobil: Kopfzeile */}
+                      <div className="flex md:hidden items-center gap-2 mb-1 text-xs">
+                        <span className="font-mono text-gray-500 dark:text-dark-400">{ticket.ticketNumber}</span>
+                        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md ring-1 ring-inset font-medium ${status.pill}`}>{status.label}</span>
+                        {ticket.priority !== 'normal' && ticket.priority !== 'low' && (
+                          <span className={`inline-flex items-center gap-1 font-medium ${prio.text}`}><span className={`h-1.5 w-1.5 rounded-full ${prio.dot}`} />{prio.label}</span>
+                        )}
+                        <span className="ml-auto text-gray-400">{relativeTime(activityAt)}</span>
+                      </div>
+                      <div className={`truncate text-sm ${attention ? 'font-semibold text-gray-900 dark:text-white' : 'font-medium text-gray-800 dark:text-dark-500'}`}>
+                        {ticket.title}
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 text-xs text-gray-500 dark:text-dark-400 min-w-0">
+                        <span className="md:hidden truncate">{customerName}</span>
+                        {ticket.category && <span className="shrink-0 px-1.5 rounded bg-gray-100 dark:bg-dark-200">{ticket.category}</span>}
+                        {isMon && <span className="shrink-0 inline-flex items-center gap-1 text-orange-600 dark:text-orange-400"><Activity size={11} />NinjaOne</span>}
+                        {(ticket.alertCount ?? 1) > 1 && (
+                          <span className="shrink-0 px-1.5 rounded bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300 font-medium tabular-nums" title="So oft ist dieser Alarm aufgetreten">{ticket.alertCount}×</span>
+                        )}
+                        {ticket.deviceName && <span className="inline-flex items-center gap-1 truncate"><Monitor size={11} />{ticket.deviceName}</span>}
+                        {act && (
+                          <span className={`md:hidden inline-flex items-center gap-1 truncate ${attention ? 'text-accent-primary font-medium' : ''}`}>
+                            {ActIcon && <ActIcon size={11} />}{act.label}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Kunde */}
+                    <div className="hidden md:flex items-center gap-2 min-w-0">
+                      {ticket.customerId ? (
+                        <CustomerAvatar name={customerName} color={ticket.customerColor || customer?.color} logoUrl={ticket.customerLogoUrl || customer?.logoUrl} size="sm" />
+                      ) : (
+                        <span className="h-6 w-6 shrink-0 rounded-md bg-indigo-50 dark:bg-indigo-900/30 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300 inline-flex items-center justify-center">IT</span>
+                      )}
+                      <span className="truncate text-sm text-gray-700 dark:text-dark-500">{customerName}</span>
+                    </div>
+
+                    {/* Status */}
+                    <div className="hidden md:block">
+                      <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium ring-1 ring-inset ${status.pill}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />{status.label}
+                      </span>
+                    </div>
+
+                    {/* Priorität */}
+                    <div className={`hidden lg:flex items-center gap-1.5 text-xs font-medium ${prio.text}`}>
+                      <span className={`h-2 w-2 rounded-full ${prio.dot}`} />{prio.label}
+                    </div>
+
+                    {/* Bearbeiter */}
+                    <div className="hidden lg:flex items-center gap-2 min-w-0">
+                      {ticket.assigneeName ? (
+                        <>
+                          <span className="h-6 w-6 shrink-0 rounded-full bg-gray-200 dark:bg-dark-300 text-[10px] font-semibold text-gray-700 dark:text-dark-500 inline-flex items-center justify-center">{initials(ticket.assigneeName)}</span>
+                          <span className="truncate text-sm text-gray-700 dark:text-dark-500">{ticket.assigneeName}</span>
+                        </>
+                      ) : (
+                        <span className="text-sm text-gray-400 dark:text-dark-400">—</span>
+                      )}
+                    </div>
+
+                    {/* SLA */}
+                    <div className={`hidden xl:block text-xs font-medium tabular-nums ${sla ? TONE[sla.tone] : 'text-gray-400'}`}>
+                      {sla ? sla.label : '—'}
+                    </div>
+
+                    {/* Letzte Aktivität */}
+                    <div className="hidden md:block min-w-0">
+                      <div className={`flex items-center gap-1.5 text-xs truncate ${attention ? 'text-accent-primary font-medium' : 'text-gray-600 dark:text-dark-500'}`}>
+                        {ActIcon && <ActIcon size={12} className="shrink-0" />}
+                        <span className="truncate">{act ? act.label : (ticket.lastAlertAt ? 'Alarm erneut' : 'Erstellt')}</span>
+                      </div>
+                      <div className="text-[11px] text-gray-400 dark:text-dark-400 truncate">
+                        {relativeTime(activityAt)}{ticket.lastActivityBy ? ` · ${ticket.lastActivityBy}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Nachladen */}
+            {!searchResults && (
+              <div className="flex flex-col items-center gap-2 py-4 text-xs text-gray-500 dark:text-dark-400">
+                <span>{tickets.length} von {total} Tickets</span>
+                {ticketsQuery.hasNextPage && (
+                  <Button variant="secondary" size="sm" onClick={() => ticketsQuery.fetchNextPage()} disabled={ticketsQuery.isFetchingNextPage}>
+                    {ticketsQuery.isFetchingNextPage ? 'Lädt…' : 'Weitere laden'}
+                  </Button>
+                )}
               </div>
             )}
-
-            {filteredTickets.map((ticket, index) => {
-              const status = statusConfig[ticket.status];
-              const priority = priorityConfig[ticket.priority];
-              const StatusIcon = status.icon;
-              const source = ticket.source || 'manual';
-              const sourceInfo = sourceConfig[source] || sourceConfig.manual;
-              const SourceIcon = sourceInfo.icon;
-
-              const isArchived = ticket.status === 'archived';
-              const isKeyboardSelected = index === selectedIndex;
-              const isChecked = selectedTicketIds.has(ticket.id);
-
-              return (
-                <div
-                  key={ticket.id}
-                  data-ticket-index={index}
-                  className={`flex items-start gap-3 bg-white dark:bg-dark-100 rounded-lg border p-4 transition-colors ${
-                    isKeyboardSelected
-                      ? 'border-accent-primary ring-2 ring-accent-primary/30 bg-accent-primary/5'
-                      : isChecked
-                        ? 'border-accent-primary/50 bg-accent-primary/5'
-                        : 'border-gray-200 dark:border-dark-border hover:border-accent-primary'
-                  } ${isArchived ? 'opacity-60' : ''}`}
-                >
-                  {/* Checkbox */}
-                  <button
-                    onClick={(e) => toggleTicketSelection(ticket.id, e)}
-                    className="flex-shrink-0 p-1 rounded hover:bg-gray-100 dark:hover:bg-dark-200 transition-colors mt-0.5"
-                  >
-                    {isChecked ? (
-                      <CheckSquare size={18} className="text-accent-primary" />
-                    ) : (
-                      <Square size={18} className="text-gray-400" />
-                    )}
-                  </button>
-
-                  {/* Ticket content - clickable to open */}
-                  <button
-                    onClick={() => onTicketSelect(ticket)}
-                    className="flex-1 text-left min-w-0"
-                  >
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-1 flex-wrap">
-                          <span className="text-sm font-mono text-gray-500 dark:text-dark-400">
-                            {ticket.ticketNumber}
-                          </span>
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${status.color}`}>
-                            <StatusIcon size={12} />
-                            {status.label}
-                          </span>
-                          {ticket.priority !== 'normal' && (
-                            <span className={`text-xs font-medium ${priority.color}`}>
-                              {priority.label}
-                            </span>
-                          )}
-                          <SlaStatus
-                            firstResponseDueAt={ticket.firstResponseDueAt}
-                            resolutionDueAt={ticket.resolutionDueAt}
-                            firstResponseAt={ticket.firstResponseAt}
-                            slaFirstResponseBreached={ticket.slaFirstResponseBreached}
-                            slaResolutionBreached={ticket.slaResolutionBreached}
-                            status={ticket.status}
-                            compact
-                          />
-                          {source !== 'manual' && (
-                            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium ${sourceInfo.color}`}>
-                              <SourceIcon size={10} />
-                              {sourceInfo.label}
-                            </span>
-                          )}
-                          {ticket.category && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-600 dark:bg-dark-200 dark:text-dark-400 border border-gray-200 dark:border-dark-border">
-                              {ticket.category}
-                            </span>
-                          )}
-                          {!ticket.customerId && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
-                              Intern
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="font-medium text-gray-900 dark:text-white truncate">
-                          {ticket.title}
-                        </h3>
-                        <div className="flex items-center gap-2 mt-1 text-sm text-gray-500 dark:text-dark-400">
-                          <span>{getCustomerName(ticket.customerId)}</span>
-                          <span>•</span>
-                          <span>{formatDate(ticket.createdAt)}</span>
-                          {ticket.assigneeName && (
-                            <>
-                              <span>•</span>
-                              <span className="inline-flex items-center gap-1">
-                                <UserIcon size={12} />
-                                {ticket.assigneeName}
-                              </span>
-                            </>
-                          )}
-                          {ticket.deviceName && (
-                            <>
-                              <span>•</span>
-                              <span className="inline-flex items-center gap-1">
-                                <Monitor size={12} />
-                                {ticket.deviceName}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      <ChevronRight className="flex-shrink-0 text-gray-400" size={20} />
-                    </div>
-                  </button>
-                </div>
-              );
-            })}
           </div>
         )}
       </div>
+
+      <MonitoringCleanupDialog isOpen={showCleanup} onClose={() => setShowCleanup(false)} />
     </div>
   );
 });
