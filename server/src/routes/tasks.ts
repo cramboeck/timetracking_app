@@ -5,6 +5,7 @@ import { attachOrganization, OrganizationRequest, requireOrgRole } from '../midd
 import { auditLog } from '../services/auditLog';
 import { z } from 'zod';
 import { validate } from '../middleware/validation';
+import { claimProposal, markProposalApproved, ProposalError } from '../services/proposalService';
 import { transformRow, transformRows } from '../utils/dbTransform';
 import crypto from 'crypto';
 
@@ -51,9 +52,10 @@ const createTaskSchema = z.object({
     title: z.string().min(1),
     completed: z.boolean().optional(),
   })).optional(),
+  proposalId: z.string().min(1).max(100).optional(), // Übernahme eines KI-Vorschlags
 });
 
-const updateTaskSchema = createTaskSchema.partial();
+const updateTaskSchema = createTaskSchema.omit({ proposalId: true }).partial();
 
 const createChecklistItemSchema = z.object({
   title: z.string().min(1).max(500),
@@ -639,8 +641,19 @@ router.post('/', authenticateToken, attachOrganization, requireOrgRole('member')
       title, description, status, priority, ticketId, projectId, customerId,
       assignedTo, dueDate, dueTime, reminderAt, estimatedMinutes,
       isRecurring, recurrencePattern, recurrenceInterval, recurrenceDays, recurrenceEndDate,
-      category, tags, color, checklistItems
+      category, tags, color, checklistItems, proposalId
     } = req.body;
+
+    // KI-Vorschlag übernehmen: muss offen sein und diesem Menschen gehören;
+    // ein API-Zugang kann sich nie selbst freigeben
+    if (proposalId) {
+      try {
+        await claimProposal(String(proposalId), userId, organizationId, 'task', !!(req as AuthRequest).apiToken);
+      } catch (err) {
+        if (err instanceof ProposalError) return res.status(err.status).json({ success: false, error: err.message });
+        throw err;
+      }
+    }
 
     const id = crypto.randomUUID();
 
@@ -690,6 +703,7 @@ router.post('/', authenticateToken, attachOrganization, requireOrgRole('member')
     `, [id]);
 
     const newTask = transformTask(result.rows[0]);
+    if (proposalId) await markProposalApproved(String(proposalId), userId, id);
 
     auditLog.log({
       userId,

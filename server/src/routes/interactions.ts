@@ -8,7 +8,8 @@ import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { query } from '../config/database';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, AuthRequest } from '../middleware/auth';
+import { claimProposal, markProposalApproved, ProposalError } from '../services/proposalService';
 import { validate } from '../middleware/validation';
 import { getUserOrganizationId, attachOrganization, requireOrgRole } from '../middleware/organization';
 import { logger } from '../utils/logger';
@@ -60,6 +61,7 @@ const createInteractionSchema = z.object({
   follow_up_notes: z.string().max(2000).optional().nullable(),
   outcome: interactionOutcomeSchema.optional().nullable(),
   tags: z.array(z.string().max(50)).max(20).optional().nullable(),
+  proposalId: z.string().min(1).max(100).optional(), // Übernahme eines KI-Vorschlags
 });
 
 const updateInteractionSchema = z.object({
@@ -358,8 +360,20 @@ router.post('/', attachOrganization, requireOrgRole('member'), validate(createIn
       follow_up_assigned_to,
       follow_up_notes,
       outcome,
-      tags
+      tags,
+      proposalId
     } = req.body;
+
+    // KI-Vorschlag übernehmen: muss offen sein und diesem Menschen gehören;
+    // ein API-Zugang kann sich nie selbst freigeben
+    if (proposalId) {
+      try {
+        await claimProposal(String(proposalId), userId, organizationId, 'interaction', !!(req as AuthRequest).apiToken);
+      } catch (err) {
+        if (err instanceof ProposalError) return res.status(err.status).json({ success: false, error: err.message });
+        throw err;
+      }
+    }
 
     // Verify customer belongs to organization
     const customerCheck = await query(
@@ -406,6 +420,7 @@ router.post('/', attachOrganization, requireOrgRole('member'), validate(createIn
       WHERE customer_id = $1 AND period_end >= CURRENT_DATE
     `, [customer_id]);
 
+    if (proposalId) await markProposalApproved(String(proposalId), userId, id);
     res.status(201).json(result.rows[0]);
   } catch (error) {
     logger.error('Error creating interaction:', error);

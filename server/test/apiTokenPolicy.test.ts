@@ -21,6 +21,13 @@ describe('apiTokenPolicy: erlaubte Endpunkte (MCP-Werkzeuge)', () => {
     ['GET', '/api/sevdesk/license-expiry?days=60'],
     ['HEAD', '/api/projects'],
     ['GET', '/api/agent/customers/abc-123/briefing'],
+    ['GET', '/api/tasks?view=my'],
+    ['GET', '/api/interactions?customer_id=x'],
+    ['GET', '/api/opportunities?status=open'],
+    ['GET', '/api/opportunities/stages'],
+    ['GET', '/api/assets?customerId=x'],
+    ['GET', '/api/sevdesk/invoices?limit=20'],
+    ['GET', '/api/sevdesk/quotes?limit=20'],
   ])('%s %s mit read', (m, p) => {
     expect(checkApiTokenAccess(m, p, ['read']).allowed).toBe(true);
   });
@@ -68,6 +75,18 @@ describe('apiTokenPolicy: alles andere ist gesperrt (deny by default)', () => {
     ['POST', '/api/agent/proposals/abc/reject'],   // Agent entscheidet nie selbst
     ['POST', '/api/agent/proposals/abc/approve'],
     ['GET', '/api/agent/proposals/count'],
+    // MCP v2.4: CRM/Aufgaben nur lesen — Anlegen läuft ausschließlich über Vorschläge
+    ['POST', '/api/tasks'],
+    ['POST', '/api/interactions'],
+    ['POST', '/api/opportunities'],
+    ['PUT', '/api/tasks/abc'],
+    ['PUT', '/api/opportunities/abc'],
+    ['DELETE', '/api/interactions/abc'],
+    ['GET', '/api/tasks/abc'],                 // Einzelabruf nicht nötig
+    ['GET', '/api/sevdesk/invoices/123'],      // keine Positionen/Details
+    ['GET', '/api/sevdesk/quotes/123'],
+    ['POST', '/api/sevdesk/quotes'],
+    ['GET', '/api/assets/abc/attachments'],
     ['GET', '/api/agent/customers/abc/notes'],     // Absprachen nur über das Briefing
     ['POST', '/api/agent/customers/abc/notes'],
     ['GET', '/api/tickets/../admin/users'],

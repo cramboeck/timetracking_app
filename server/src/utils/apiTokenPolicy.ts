@@ -15,7 +15,7 @@ export const API_TOKEN_SCOPES = ['read', 'propose', 'time:write', 'tickets:write
 export type ApiTokenScope = typeof API_TOKEN_SCOPES[number];
 
 export const API_TOKEN_SCOPE_LABELS: Record<ApiTokenScope, string> = {
-  read: 'Lesen (Zeiten, Tickets, Kunden, Abrechnung)',
+  read: 'Lesen (Zeiten, Tickets, Kunden, Aufgaben, CRM, Geräte, Abrechnung, Rechnungen/Angebote)',
   propose: 'Vorschläge machen (landen in der Vorschlags-Inbox, du entscheidest)',
   'time:write': 'Zeiten erfassen',
   'tickets:write': 'Tickets kommentieren',
@@ -40,6 +40,15 @@ export const API_TOKEN_RULES: readonly Rule[] = [
   { method: 'GET', pattern: /^\/sevdesk\/billing-summary$/, scope: 'read' },
   { method: 'GET', pattern: /^\/sevdesk\/license-expiry$/, scope: 'read' },
   { method: 'GET', pattern: new RegExp(`^/agent/customers/${ID}/briefing$`), scope: 'read' },
+  // Lesen (MCP v2.4): Aufgaben, CRM, Geräte, sevDesk-Rechnungen/-Angebote
+  // (Listen; Rechte des Users gelten zusätzlich — sevDesk z.B. nur Org-Admin)
+  { method: 'GET', pattern: /^\/tasks$/, scope: 'read' },
+  { method: 'GET', pattern: /^\/interactions$/, scope: 'read' },
+  { method: 'GET', pattern: /^\/opportunities$/, scope: 'read' },
+  { method: 'GET', pattern: /^\/opportunities\/stages$/, scope: 'read' },
+  { method: 'GET', pattern: /^\/assets$/, scope: 'read' },
+  { method: 'GET', pattern: /^\/sevdesk\/invoices$/, scope: 'read' },
+  { method: 'GET', pattern: /^\/sevdesk\/quotes$/, scope: 'read' },
   // Vorschläge (Phase B): der Agent schlägt vor, der Mensch übernimmt in der App
   { method: 'POST', pattern: /^\/agent\/proposals$/, scope: 'propose' },
   { method: 'GET', pattern: /^\/agent\/proposals$/, scope: 'propose' },

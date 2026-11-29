@@ -9,7 +9,8 @@ import { createFeedbackToken } from '../../utils/feedbackToken';
 import express from 'express';
 import crypto from 'crypto';
 import { query, getClient } from '../../config/database';
-import { authenticateToken } from '../../middleware/auth';
+import { authenticateToken, AuthRequest } from '../../middleware/auth';
+import { claimProposal, markProposalApproved, ProposalError } from '../../services/proposalService';
 import { validate } from '../../middleware/validation';
 import { attachOrganization, OrganizationRequest, requireOrgRole } from '../../middleware/organization';
 import { emailService } from '../../services/emailService';
@@ -641,7 +642,18 @@ router.post('/', authenticateToken, attachOrganization, requireOrgRole('member')
     const userId = (req as any).user.id;
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
-    const { customerId, projectId, title, description, priority = 'normal', assignedToUserId, category } = req.body;
+    const { customerId, projectId, title, description, priority = 'normal', assignedToUserId, category, proposalId } = req.body;
+
+    // KI-Vorschlag übernehmen: muss offen sein und diesem Menschen gehören;
+    // ein API-Zugang kann sich nie selbst freigeben
+    if (proposalId) {
+      try {
+        await claimProposal(String(proposalId), userId, organizationId, 'ticket', !!(req as AuthRequest).apiToken);
+      } catch (err) {
+        if (err instanceof ProposalError) return res.status(err.status).json({ success: false, error: err.message });
+        throw err;
+      }
+    }
 
     if (!title) {
       return res.status(400).json({ success: false, error: 'Title is required' });
@@ -674,6 +686,7 @@ router.post('/', authenticateToken, attachOrganization, requireOrgRole('member')
 
     // Log activity
     await logTicketActivity(id, userId, null, 'created', null, null, { ticketNumber, title, priority });
+    if (proposalId) await markProposalApproved(String(proposalId), userId, ticketNumber);
 
     // Direkt-Zuweisung beim Erstellen: Aktivitaet + Benachrichtigung
     if (assignedToUserId) {

@@ -28,6 +28,7 @@ export const createTicketSchema = z.object({
   assignedToUserId: z.string().min(1).max(100).optional().nullable(),
   // Bereich/Queue (frei definierbar, nutzt tickets.category)
   category: z.string().trim().max(100).optional().nullable(),
+  proposalId: z.string().min(1).max(100).optional(), // Übernahme eines KI-Vorschlags
 });
 
 export const updateTicketSchema = z.object({

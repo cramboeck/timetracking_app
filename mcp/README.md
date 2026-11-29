@@ -21,7 +21,22 @@ laufen mit einem API-Token durch die normalen Routen — Berechtigungen
 | **`zeiten_vorschlagen`** 💡 | Bis zu 30 Zeiteinträge mit Begründung + Quellen als **Vorschlag** (Vorschlags-Inbox, Mensch gibt frei) |
 | **`notiz_vorschlagen`** 💡 | Ticket-Kommentar als Vorschlag (intern oder Antwort an Kunden – Mail erst nach Freigabe) |
 | **`absprache_vorschlagen`** 💡 | Absprache fürs Kundengedächtnis als Vorschlag |
+| **`rechnung_vorschlagen`** 💡 | Rechnung (Kunde + Leistungszeitraum) als Vorschlag – öffnet beim Übernehmen den normalen Rechnungsdialog |
 | `vorschlaege_status` | Eigene offene Vorschläge (gegen Doppelungen) |
+| `aufgaben_liste` | Aufgaben aus dem TaskHub (meine/heute/Woche/überfällig/alle, optional Kunde) |
+| `interaktionen_liste` | CRM-Verlauf eines Kunden oder offene Wiedervorlagen (Inhalte als Fremdinhalt markiert) |
+| `pipeline_liste` | Verkaufschancen mit Stufe, Wert, Wahrscheinlichkeit, nächstem Schritt + Stufen der Pipeline |
+| `geraete_liste` | Geräte/Assets mit Asset-ID, Seriennummer, Standort, Garantie, NinjaOne-Status |
+| `rechnungen_liste` | sevDesk-Ausgangsrechnungen (nur Org-Admins), optional pro Kunde |
+| `angebote_liste` | sevDesk-Angebote (nur Org-Admins), optional pro Kunde |
+| **`aufgabe_vorschlagen`** 💡 | Aufgabe (Fälligkeit, Priorität, Kunde/Ticket) als Vorschlag |
+| **`gespraech_vorschlagen`** 💡 | CRM-Eintrag (Telefonat, Termin, Notiz … inkl. Wiedervorlage) als Vorschlag – bucht keine Zeit |
+| **`chance_vorschlagen`** 💡 | Verkaufschance für die Pipeline als Vorschlag (Freigabe nur Org-Admin) |
+| **`ticket_vorschlagen`** 💡 | Neues Ticket (mit Kunde oder intern) als Vorschlag – keine Kundenmail; warnt bei ähnlichem offenem Ticket |
+
+Vorlage (Prompt) **`besprechung_uebernehmen`** (Argumente `kunde`, `notizen`):
+Ergebnisse einer Besprechung prüfen und als Vorschläge ablegen (CRM-Eintrag,
+Aufgaben, Tickets, Chancen, Absprachen) – nach deiner Bestätigung im Chat.
 
 Vorlage (Prompt) **`monatsabschluss`** (Argument `monat`, z.B. `2026-10`): Monat
 prüfen, mit Mails/Kalender/Chats abgleichen, Absprachen beachten und Lücken

@@ -8,7 +8,7 @@ import { userHasPackage, AGENT_PACKAGE_MISSING } from './featurePackageService';
  * POST /tickets/:id/comments) mit `proposalId` — so greifen alle Regeln
  * (Überschneidung, Nachtrags-Protokoll, Benachrichtigungen) unverändert.
  */
-export type ProposalType = 'time_entry' | 'ticket_comment' | 'customer_note';
+export type ProposalType = 'time_entry' | 'ticket_comment' | 'customer_note' | 'task' | 'interaction' | 'opportunity' | 'ticket';
 
 export class ProposalError extends Error {
   constructor(public status: number, message: string) {

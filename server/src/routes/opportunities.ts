@@ -8,7 +8,8 @@ import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { query } from '../config/database';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, AuthRequest } from '../middleware/auth';
+import { claimProposal, markProposalApproved, ProposalError } from '../services/proposalService';
 import { validate } from '../middleware/validation';
 import { getUserOrganizationId, attachOrganization, requireOrgRole } from '../middleware/organization';
 import { logger } from '../utils/logger';
@@ -77,6 +78,7 @@ const createOpportunitySchema = z.object({
   next_step_date: isoDateSchema.optional().nullable(),
   notes: z.string().max(5000).optional().nullable(),
   tags: z.array(z.string().max(50)).max(20).optional().nullable(),
+  proposalId: z.string().min(1).max(100).optional(), // Übernahme eines KI-Vorschlags
 });
 
 const updateOpportunitySchema = z.object({
@@ -604,8 +606,20 @@ router.post('/', attachOrganization, requireOrgRole('admin'), validate(createOpp
       next_step,
       next_step_date,
       notes,
-      tags
+      tags,
+      proposalId
     } = req.body;
+
+    // KI-Vorschlag übernehmen: muss offen sein und diesem Menschen gehören;
+    // ein API-Zugang kann sich nie selbst freigeben
+    if (proposalId) {
+      try {
+        await claimProposal(String(proposalId), userId, organizationId, 'opportunity', !!(req as AuthRequest).apiToken);
+      } catch (err) {
+        if (err instanceof ProposalError) return res.status(err.status).json({ success: false, error: err.message });
+        throw err;
+      }
+    }
 
     // Get first stage if not specified
     let actualStageId = stage_id;
@@ -619,10 +633,17 @@ router.post('/', attachOrganization, requireOrgRole('admin'), validate(createOpp
       }
     }
 
+    // Ohne Wahrscheinlichkeit gilt die der Stufe (wie im Dialog, z.B. bei KI-Vorschlägen)
+    let actualProbability = probability;
+    if ((actualProbability === undefined || actualProbability === null) && actualStageId) {
+      const st = await query('SELECT probability FROM pipeline_stages WHERE id = $1 AND organization_id = $2', [actualStageId, organizationId]);
+      if (st.rows[0]?.probability !== undefined && st.rows[0]?.probability !== null) actualProbability = Number(st.rows[0].probability);
+    }
+
     const id = uuidv4();
 
     // Calculate weighted value
-    const weightedValue = value && probability ? (parseFloat(value) * parseInt(probability)) / 100 : null;
+    const weightedValue = value && actualProbability ? (parseFloat(value) * parseInt(actualProbability)) / 100 : null;
 
     const result = await query(`
       INSERT INTO opportunities (
@@ -639,7 +660,7 @@ router.post('/', attachOrganization, requireOrgRole('admin'), validate(createOpp
       RETURNING *
     `, [
       id, organizationId, customer_id, lead_id, contact_id,
-      name, description, actualStageId, value, currency, probability, weightedValue,
+      name, description, actualStageId, value, currency, actualProbability, weightedValue,
       expected_close_date, assigned_to || userId, userId, source, campaign,
       next_step, next_step_date, notes, tags
     ]);
@@ -650,6 +671,7 @@ router.post('/', attachOrganization, requireOrgRole('admin'), validate(createOpp
       VALUES ($1, $2, $3, 'note', 'Opportunity erstellt')
     `, [uuidv4(), id, userId]);
 
+    if (proposalId) await markProposalApproved(String(proposalId), userId, id);
     res.status(201).json(result.rows[0]);
   } catch (error) {
     logger.error('Error creating opportunity:', error);

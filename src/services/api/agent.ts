@@ -4,7 +4,7 @@
 import { authFetch } from './base';
 import type { TimeEntry } from '../../types';
 
-export type ProposalType = 'time_entry' | 'ticket_comment' | 'customer_note' | 'invoice';
+export type ProposalType = 'time_entry' | 'ticket_comment' | 'customer_note' | 'invoice' | 'task' | 'interaction' | 'opportunity' | 'ticket';
 export type ProposalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 export type NoteCategory = 'billing' | 'technical' | 'contact' | 'general';
 
@@ -47,6 +47,51 @@ export interface InvoiceProposalPayload {
   warnings?: Array<'not_linked' | 'no_open_hours' | 'already_billed'>;
 }
 
+export interface TaskProposalPayload {
+  title: string;
+  description?: string;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  dueDate?: string;
+  customerId?: string;
+  ticketId?: string;
+  estimatedMinutes?: number;
+  warnings?: string[];
+}
+export type InteractionKind = 'call' | 'email' | 'meeting' | 'note' | 'visit' | 'video_call' | 'chat' | 'other';
+export interface InteractionProposalPayload {
+  customerId: string;
+  kind: InteractionKind;
+  direction?: 'inbound' | 'outbound';
+  subject: string;
+  content?: string;
+  occurredAt?: string;
+  durationMinutes?: number;
+  outcome?: 'positive' | 'neutral' | 'negative' | 'pending';
+  followUpDate?: string;
+  followUpNotes?: string;
+  warnings?: string[];
+}
+export interface OpportunityProposalPayload {
+  name: string;
+  customerId?: string;
+  description?: string;
+  value?: number;
+  stageId?: string;
+  expectedCloseDate?: string;
+  nextStep?: string;
+  nextStepDate?: string;
+  source?: string;
+  warnings?: string[];
+}
+export interface TicketProposalPayload {
+  title: string;
+  description?: string;
+  customerId?: string;
+  priority: 'low' | 'normal' | 'high' | 'critical';
+  category?: string;
+  warnings?: string[];
+}
+
 interface ProposalBase {
   id: string;
   status: ProposalStatus;
@@ -76,7 +121,11 @@ export type Proposal =
   | (ProposalBase & { type: 'time_entry'; payload: TimeEntryProposalPayload })
   | (ProposalBase & { type: 'ticket_comment'; payload: CommentProposalPayload })
   | (ProposalBase & { type: 'customer_note'; payload: NoteProposalPayload })
-  | (ProposalBase & { type: 'invoice'; payload: InvoiceProposalPayload });
+  | (ProposalBase & { type: 'invoice'; payload: InvoiceProposalPayload })
+  | (ProposalBase & { type: 'task'; payload: TaskProposalPayload })
+  | (ProposalBase & { type: 'interaction'; payload: InteractionProposalPayload })
+  | (ProposalBase & { type: 'opportunity'; payload: OpportunityProposalPayload })
+  | (ProposalBase & { type: 'ticket'; payload: TicketProposalPayload });
 
 export interface CustomerNote {
   id: string;
@@ -116,6 +165,44 @@ export const agentApi = {
     authFetch(`/tickets/${encodeURIComponent(p.ticketId)}/comments`, {
       method: 'POST',
       body: JSON.stringify({ content: p.content, isInternal: p.isInternal, notifyCustomer: !p.isInternal, proposalId: id }),
+    }),
+  /** Aufgabe übernehmen — über POST /tasks. */
+  approveTask: async (id: string, p: TaskProposalPayload): Promise<{ success: boolean }> =>
+    authFetch('/tasks', {
+      method: 'POST',
+      body: JSON.stringify(stripNulls({
+        title: p.title, description: p.description, priority: p.priority, dueDate: p.dueDate,
+        customerId: p.customerId, ticketId: p.ticketId, estimatedMinutes: p.estimatedMinutes, proposalId: id,
+      })),
+    }),
+  /** CRM-Eintrag übernehmen — über POST /interactions. */
+  approveInteraction: async (id: string, p: InteractionProposalPayload): Promise<{ id: string }> =>
+    authFetch('/interactions', {
+      method: 'POST',
+      body: JSON.stringify(stripNulls({
+        customer_id: p.customerId, type: p.kind, direction: p.direction, subject: p.subject, content: p.content,
+        occurred_at: p.occurredAt, duration_minutes: p.durationMinutes, outcome: p.outcome,
+        follow_up_required: !!p.followUpDate, follow_up_date: p.followUpDate, follow_up_notes: p.followUpNotes,
+        proposalId: id,
+      })),
+    }),
+  /** Verkaufschance übernehmen — über POST /opportunities. */
+  approveOpportunity: async (id: string, p: OpportunityProposalPayload): Promise<{ id: string }> =>
+    authFetch('/opportunities', {
+      method: 'POST',
+      body: JSON.stringify(stripNulls({
+        name: p.name, customer_id: p.customerId, description: p.description, value: p.value, stage_id: p.stageId,
+        expected_close_date: p.expectedCloseDate, next_step: p.nextStep, next_step_date: p.nextStepDate, source: p.source,
+        proposalId: id,
+      })),
+    }),
+  /** Ticket übernehmen — über POST /tickets (ohne Kunde = intern). */
+  approveTicket: async (id: string, p: TicketProposalPayload): Promise<{ success: boolean; data: { id: string; ticketNumber: string } }> =>
+    authFetch('/tickets', {
+      method: 'POST',
+      body: JSON.stringify(stripNulls({
+        title: p.title, description: p.description, customerId: p.customerId, priority: p.priority, category: p.category, proposalId: id,
+      })),
     }),
   approveNote: async (id: string, edits: { category?: NoteCategory; content?: string }): Promise<{ success: boolean }> =>
     authFetch(`/agent/proposals/${encodeURIComponent(id)}/approve-note`, { method: 'POST', body: JSON.stringify(edits) }),

@@ -157,6 +157,86 @@ await withMcp(proposeTok.token, async (client, call) => {
   check(pending.length === 1, 'Genau ein Vorschlag in der Inbox (aufgeräumt)');
 });
 
+// --- 4) v2.4: mehr lesen, mehr vorschlagen (Aufgabe, CRM, Chance, Ticket) ---------------
+await withMcp(proposeTok.token, async (client, call) => {
+  const { tools } = await client.listTools();
+  const names = tools.map(t => t.name);
+  for (const n of ['aufgaben_liste', 'interaktionen_liste', 'pipeline_liste', 'geraete_liste', 'rechnungen_liste', 'angebote_liste',
+    'aufgabe_vorschlagen', 'gespraech_vorschlagen', 'chance_vorschlagen', 'ticket_vorschlagen']) {
+    check(names.includes(n), `Werkzeug ${n} vorhanden`);
+  }
+  const readOnly = tools.filter(t => /_liste$/.test(t.name)).every(t => t.annotations?.readOnlyHint === true);
+  check(readOnly, 'Alle *_liste-Werkzeuge sind als nur-lesend markiert');
+
+  const customers = (await http('GET', '/customers', { token: jwt })).data.data;
+  const kunde = (customers.find(c => /Huber/.test(c.name)) ?? customers[0]).name;
+  const a = await call('aufgaben_liste', { ansicht: 'all' });
+  check(!a.isError && (a.text.includes('Aufgabe') || a.text.includes('Keine Aufgaben')), 'aufgaben_liste antwortet');
+  const i = await call('interaktionen_liste', { kunde });
+  check(!i.isError && (i.text.includes('Einträge') || i.text.includes('Keine Interaktionen')), 'interaktionen_liste antwortet');
+  check(!/Einträge/.test(i.text) || i.text.includes('<<FREMDINHALT CRM'), 'CRM-Inhalte als Fremdinhalt markiert');
+  const pl = await call('pipeline_liste', {});
+  check(!pl.isError && /Stufen:|Verkaufschance/.test(pl.text), 'pipeline_liste antwortet mit Stufen');
+  const g = await call('geraete_liste', { kunde });
+  check(!g.isError && (g.text.includes('Gerät') || g.text.includes('Keine Geräte')), 'geraete_liste antwortet');
+  const r = await call('rechnungen_liste', {});
+  check(typeof r.text === 'string' && r.text.length > 0, `rechnungen_liste antwortet verständlich (${r.text.split('\n')[0].slice(0, 70)})`);
+
+  const counts = async () => ({
+    tasks: ((await http('GET', '/tasks?view=all&includeCompleted=true', { token: jwt })).data.data ?? []).length,
+    opps: ((await http('GET', '/opportunities?limit=500', { token: jwt })).data.opportunities ?? []).length,
+    tickets: (await http('GET', '/tickets?page=1&limit=1', { token: jwt })).data.pagination?.total,
+  });
+  const before = await counts();
+  const t1 = await call('aufgabe_vorschlagen', { titel: 'Szenario Angebot schreiben', kunde, faellig: '2026-12-04', prioritaet: 'high', begruendung: 'Besprechung' });
+  const t2 = await call('gespraech_vorschlagen', { kunde, art: 'call', betreff: 'Szenario Telefonat Laptops', inhalt: 'Braucht 5 Laptops', zeitpunkt: '2026-11-27T10:00', wiedervorlage: '2026-12-02' });
+  const t3 = await call('chance_vorschlagen', { titel: 'Szenario 5 Laptops', kunde, wert: 7500 });
+  const t3b = await call('chance_vorschlagen', { titel: 'Szenario falsche Stufe', kunde, stufe: 'Gibt-es-nicht' });
+  const t4 = await call('ticket_vorschlagen', { titel: 'Szenario Drucker tauschen', kunde, prioritaet: 'high' });
+  const t5 = await call('ticket_vorschlagen', { titel: 'Szenario internes Ticket' });
+  check([t1, t2, t3, t4, t5].every(x => x.text.includes('1 Vorschlag')), 'Aufgabe, CRM-Eintrag, Chance, Ticket (Kunde + intern) als Vorschlag angelegt');
+  check(t3b.text.includes('nichts vorgeschlagen'), 'Unbekannte Pipeline-Stufe: nichts vorgeschlagen');
+  const again = await call('aufgabe_vorschlagen', { titel: 'Szenario Angebot schreiben', kunde });
+  check(again.text.includes('bereits als offener Vorschlag'), 'Gleiche Aufgabe nicht doppelt');
+  const fut = await call('gespraech_vorschlagen', { kunde, betreff: 'Szenario Zukunft', zeitpunkt: '2099-01-01T10:00' });
+  check(fut.text.includes('Zukunft'), 'Gespräch in der Zukunft abgelehnt');
+  const after = await counts();
+  check(JSON.stringify(before) === JSON.stringify(after), `Nichts direkt angelegt (${JSON.stringify(after)})`);
+
+  // Direktes Anlegen mit dem Zugang ist gesperrt
+  check((await http('POST', '/tasks', { token: proposeTok.token, body: { title: 'x' } })).status === 403, 'Zugang darf POST /tasks nicht');
+  check((await http('POST', '/tickets', { token: proposeTok.token, body: { title: 'x' } })).status === 403, 'Zugang darf POST /tickets nicht');
+
+  // Übernahme durch den Menschen über die normalen Endpunkte
+  const props = (await http('GET', '/agent/proposals', { token: jwt })).data.data.filter(p => /^Szenario/.test(p.payload?.title ?? p.payload?.subject ?? p.payload?.name ?? ''));
+  const byType = t => props.find(p => p.type === t);
+  const task = byType('task');
+  const okTask = await http('POST', '/tasks', { token: jwt, body: { title: task.payload.title, customerId: task.payload.customerId, dueDate: task.payload.dueDate, priority: task.payload.priority, proposalId: task.id } });
+  check(okTask.status === 201, `Aufgabe übernommen (${okTask.status})`);
+  const dupTask = await http('POST', '/tasks', { token: jwt, body: { title: 'nochmal', proposalId: task.id } });
+  check(dupTask.status === 409, `Zweite Übernahme abgelehnt (${dupTask.status})`);
+  const inter = byType('interaction');
+  const okInter = await http('POST', '/interactions', { token: jwt, body: { customer_id: inter.payload.customerId, type: inter.payload.kind, subject: inter.payload.subject, content: inter.payload.content, occurred_at: inter.payload.occurredAt, follow_up_required: true, follow_up_date: inter.payload.followUpDate, proposalId: inter.id } });
+  check(okInter.status === 201, `CRM-Eintrag übernommen (${okInter.status})`);
+  const opp = byType('opportunity');
+  const okOpp = await http('POST', '/opportunities', { token: jwt, body: { name: opp.payload.name, customer_id: opp.payload.customerId, value: opp.payload.value, proposalId: opp.id } });
+  check(okOpp.status === 201 && Number(okOpp.data.probability) > 0, `Chance übernommen, Wahrscheinlichkeit aus der Stufe (${okOpp.data.probability} %)`);
+  const tk = props.find(p => p.type === 'ticket' && p.payload.customerId);
+  const okTicket = await http('POST', '/tickets', { token: jwt, body: { title: tk.payload.title, customerId: tk.payload.customerId, priority: tk.payload.priority, proposalId: tk.id } });
+  check(okTicket.status === 201, `Ticket übernommen (${okTicket.data?.data?.ticketNumber})`);
+  const hist = (await http('GET', '/agent/proposals?status=history', { token: jwt })).data.data;
+  const approved = hist.filter(p => [task.id, inter.id, opp.id, tk.id].includes(p.id) && p.status === 'approved');
+  check(approved.length === 4 && approved.find(p => p.id === tk.id)?.resultRef === okTicket.data?.data?.ticketNumber, 'Vorschläge als übernommen vermerkt (Ticket mit Nummer)');
+
+  // Aufräumen der angelegten Testdaten
+  await http('DELETE', `/tasks/${okTask.data.data.id}`, { token: jwt });
+  await http('DELETE', `/interactions/${okInter.data.id}`, { token: jwt });
+  await http('DELETE', `/opportunities/${okOpp.data.id}`, { token: jwt });
+  await http('DELETE', `/tickets/${okTicket.data.data.id}`, { token: jwt });
+  const rest = (await http('GET', '/agent/proposals', { token: jwt })).data.data.filter(p => /^Szenario/.test(p.payload?.title ?? p.payload?.subject ?? p.payload?.name ?? ''));
+  for (const p of rest) await http('POST', `/agent/proposals/${p.id}/reject`, { token: jwt, body: { note: 'Szenario' } });
+});
+
 // --- Aufräumen ------------------------------------------------------------------------
 await http('DELETE', `/auth/api-tokens/${readTok.id}`, { token: jwt });
 await http('DELETE', `/auth/api-tokens/${writeTok.id}`, { token: jwt });

@@ -26,7 +26,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const API_URL = process.env.RAMBOFLOW_API_URL?.replace(/\/$/, '');
 
 /** Token aus Umgebung oder (verschlüsselter) Datei laden. */
@@ -89,7 +89,7 @@ async function api(path: string, init?: { method?: 'GET' | 'POST'; body?: unknow
         message += ': ' + parsed.details.map((d: any) => `${d.field} ${d.message}`).join(', ');
       }
     } catch { /* Rohtext behalten */ }
-    throw new Error(`${message} (${path})`);
+    throw new Error(`${message} (${path}, HTTP ${response.status})`);
   }
   return text ? JSON.parse(text) : {};
 }
@@ -141,6 +141,9 @@ const server = new McpServer(
       'bei mehreren Buchungen erst eine Liste vorschlagen und die Freigabe abwarten. Nie raten: bei Mehrdeutigkeit nachfragen.',
       'Für geschätzte oder mehrere Einträge zeiten_vorschlagen verwenden (landet in der Vorschlags-Inbox, der Mensch gibt frei).',
       'Vor Arbeit oder Abrechnung für einen Kunden kunde_details lesen und dessen Absprachen beachten.',
+      'Was im Gespräch beschlossen wird (Aufgaben, Tickets, CRM-Notizen, Verkaufschancen, Absprachen), als VORSCHLAG anlegen',
+      '(aufgabe_vorschlagen, ticket_vorschlagen, gespraech_vorschlagen, chance_vorschlagen, absprache_vorschlagen) – vorher kurz auflisten und bestätigen lassen,',
+      'und vorher prüfen, ob es das schon gibt (tickets_liste, aufgaben_liste, pipeline_liste, vorschlaege_status).',
     ].join(' '),
   }
 );
@@ -768,6 +771,356 @@ server.tool(
     if (list.length === 0) return text('Keine offenen Vorschläge.');
     return text(`${list.length} offene(r) Vorschlag/Vorschläge:\n` + list.map(p => `- ${p.title}`).join('\n'));
   }
+);
+
+// ===========================================================================
+// v2.4 — Mehr lesen (Aufgaben, CRM, Geräte, Rechnungen/Angebote) und mehr
+// vorschlagen (Aufgabe, Gesprächsnotiz, Verkaufschance, Ticket). Alles, was
+// der Agent „anlegt“, landet als VORSCHLAG in der Inbox; übernommen wird nur
+// in der App über die normalen Anlege-Endpunkte.
+// ===========================================================================
+const fmtDate = (v: unknown) => {
+  if (!v) return '';
+  const s = String(v);
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : s;
+};
+const optCustomer = async (kunde?: string): Promise<{ error: string } | { id?: string; name?: string; customer?: any }> => {
+  if (!kunde) return {};
+  const found = findCustomer(kunde, (await loadCatalog()).customers);
+  if ('error' in found) return found;
+  return { id: found.customer.id, name: found.customer.name, customer: found.customer };
+};
+
+const TASK_STATUS: Record<string, string> = { pending: 'offen', in_progress: 'in Arbeit', completed: 'erledigt', cancelled: 'abgebrochen' };
+
+server.tool(
+  'aufgaben_liste',
+  'Aufgaben aus dem TaskHub (inkl. Ticket-Aufgaben). ansicht: my (meine, Standard) | today | week | overdue | all. ' +
+  'Optional kunde (Name/Teil) und erledigte=true für abgeschlossene.',
+  {
+    ansicht: z.enum(['my', 'today', 'week', 'overdue', 'all']).optional(),
+    kunde: z.string().max(200).optional(),
+    erledigte: z.boolean().optional(),
+  },
+  READ_ONLY,
+  async ({ ansicht, kunde, erledigte }) => {
+    const c = await optCustomer(kunde);
+    if ('error' in c) return text(c.error);
+    const qs = new URLSearchParams({ view: ansicht ?? 'my' });
+    if (c.id) qs.set('customerId', c.id);
+    if (erledigte) qs.set('includeCompleted', 'true');
+    const res = await api(`/tasks?${qs}`);
+    const tasks: any[] = res.data ?? [];
+    if (tasks.length === 0) return text('Keine Aufgaben gefunden.');
+    const lines = tasks.slice(0, 60).map(t => {
+      const bits = [
+        `[${TASK_STATUS[t.status] ?? t.status}/${t.priority}]`,
+        JSON.stringify(neutralize(t.title, 150)),
+        t.dueDate ? `fällig ${fmtDate(t.dueDate)}` : '',
+        t.customerName ? `Kunde ${t.customerName}` : '',
+        t.ticketNumber ? `Ticket ${t.ticketNumber}` : '',
+        t.assignedToDisplayName || t.assignedToName ? `→ ${t.assignedToDisplayName || t.assignedToName}` : '',
+      ].filter(Boolean);
+      return `- ${bits.join(' · ')}`;
+    });
+    return text(`${tasks.length} Aufgabe(n)${tasks.length > 60 ? ' (die ersten 60)' : ''}:\n${lines.join('\n')}`);
+  }
+);
+
+const INTERACTION_LABEL: Record<string, string> = {
+  call: 'Telefonat', email: 'E-Mail', meeting: 'Termin', note: 'Notiz', visit: 'Vor-Ort', video_call: 'Video',
+  chat: 'Chat', support: 'Support', sales: 'Vertrieb', followup: 'Wiedervorlage', other: 'Kontakt',
+};
+
+server.tool(
+  'interaktionen_liste',
+  'CRM-Verlauf eines Kunden (Telefonate, Mails, Termine, Notizen) – neueste zuerst. offeneWiedervorlagen=true zeigt nur offene Wiedervorlagen (dann auch ohne Kunde).',
+  {
+    kunde: z.string().max(200).optional(),
+    offeneWiedervorlagen: z.boolean().optional(),
+    anzahl: z.number().int().min(1).max(50).optional(),
+  },
+  READ_ONLY,
+  async ({ kunde, offeneWiedervorlagen, anzahl }) => {
+    if (!kunde && !offeneWiedervorlagen) return text('Bitte kunde angeben (oder offeneWiedervorlagen=true).');
+    const c = await optCustomer(kunde);
+    if ('error' in c) return text(c.error);
+    const qs = new URLSearchParams({ limit: String(anzahl ?? 15) });
+    if (c.id) qs.set('customer_id', c.id);
+    if (offeneWiedervorlagen) qs.set('follow_up_pending', 'true');
+    const res = await api(`/interactions?${qs}`);
+    const rows: any[] = res.interactions ?? [];
+    if (rows.length === 0) return text('Keine Interaktionen gefunden.');
+    // Inhalte können aus Kundenmails stammen → Fremdinhalt
+    const body = rows.map(r => {
+      const head = `- ${fmtDate(r.occurred_at)} · ${INTERACTION_LABEL[r.type] ?? r.type}${r.direction === 'inbound' ? ' (eingehend)' : ''}` +
+        `${!c.id && r.customer_name ? ` · ${r.customer_name}` : ''}${r.user_name ? ` · ${r.user_name}` : ''}` +
+        `${r.follow_up_required && !r.follow_up_completed ? ` · Wiedervorlage ${fmtDate(r.follow_up_date)}` : ''}`;
+      const content = [r.subject, r.summary || r.content].filter(Boolean).join(' – ');
+      return content ? `${head}\n${untrusted('CRM', content, 400)}` : head;
+    });
+    return text(`${rows.length} Einträge${c.name ? ` für ${c.name}` : ''}:\n${body.join('\n')}`);
+  }
+);
+
+server.tool(
+  'pipeline_liste',
+  'Verkaufschancen (Sales-Pipeline) mit Stufe, Wert, Wahrscheinlichkeit und nächstem Schritt. Optional kunde; nurOffene=false zeigt auch gewonnene/verlorene.',
+  { kunde: z.string().max(200).optional(), nurOffene: z.boolean().optional() },
+  READ_ONLY,
+  async ({ kunde, nurOffene }) => {
+    const c = await optCustomer(kunde);
+    if ('error' in c) return text(c.error);
+    const qs = new URLSearchParams({ limit: '100' });
+    if (c.id) qs.set('customer_id', c.id);
+    if (nurOffene !== false) qs.set('status', 'open');
+    const [res, stagesRes] = await Promise.all([api(`/opportunities?${qs}`), api('/opportunities/stages')]);
+    const rows: any[] = res.opportunities ?? [];
+    const stages: any[] = Array.isArray(stagesRes) ? stagesRes : (stagesRes.stages ?? stagesRes.data ?? []);
+    const stageLine = stages.length ? `Stufen: ${stages.map(s => `${s.name} (${s.probability ?? 0} %)`).join(' → ')}\n` : '';
+    if (rows.length === 0) return text(`${stageLine}Keine Verkaufschancen gefunden.`);
+    let sum = 0;
+    let weighted = 0;
+    const lines = rows.map(o => {
+      const value = Number(o.value ?? 0);
+      sum += value;
+      weighted += value * (Number(o.probability ?? 0) / 100);
+      return `- ${o.name} · ${o.stage_name ?? '?'}${o.customer_name ? ` · ${o.customer_name}` : ''}` +
+        `${value ? ` · ${fmtEur(value)}` : ''}${o.probability != null ? ` (${o.probability} %)` : ''}` +
+        `${o.expected_close_date ? ` · Abschluss ${fmtDate(o.expected_close_date)}` : ''}` +
+        `${o.next_step ? ` · nächster Schritt: ${neutralize(o.next_step, 120)}${o.next_step_date ? ` bis ${fmtDate(o.next_step_date)}` : ''}` : ''}`;
+    });
+    return text(`${stageLine}${rows.length} Verkaufschance(n), Summe ${fmtEur(sum)}, gewichtet ${fmtEur(weighted)}:\n${lines.join('\n')}`);
+  }
+);
+
+server.tool(
+  'geraete_liste',
+  'Geräte/Assets (manuell gepflegt + NinjaOne) mit Asset-ID, Typ, Seriennummer, Standort und Garantie. Optional kunde und suche (Name, Seriennr., Asset-ID).',
+  { kunde: z.string().max(200).optional(), suche: z.string().max(200).optional() },
+  READ_ONLY,
+  async ({ kunde, suche }) => {
+    const c = await optCustomer(kunde);
+    if ('error' in c) return text(c.error);
+    const qs = new URLSearchParams({ page: '1', limit: '100' });
+    if (c.id) qs.set('customerId', c.id);
+    if (suche) qs.set('search', suche);
+    const res = await api(`/assets?${qs}`);
+    const rows: any[] = res.data ?? [];
+    if (rows.length === 0) return text('Keine Geräte gefunden.');
+    const total = res.pagination?.total ?? rows.length;
+    const lines = rows.map(a => `- ${a.assetTag ?? ''} ${a.name} (${a.assetType}${a.status && a.status !== 'active' ? `, ${a.status}` : ''})` +
+      `${!c.id && a.customerName ? ` · ${a.customerName}` : ''}${a.serialNumber ? ` · SN ${a.serialNumber}` : ''}` +
+      `${a.location ? ` · ${a.location}` : ''}${a.assignedTo ? ` · Nutzer ${a.assignedTo}` : ''}` +
+      `${a.warrantyUntil ? ` · Garantie bis ${fmtDate(a.warrantyUntil)}` : ''}` +
+      `${a.ninja ? (a.ninja.offline ? ' · NinjaOne: offline' : ' · NinjaOne: online') : ''}`);
+    return text(`${total} Gerät(e)${total > rows.length ? `, die ersten ${rows.length}` : ''}:\n${lines.join('\n')}`);
+  }
+);
+
+const sevdeskListTool = (kind: 'invoices' | 'quotes') => async ({ kunde, anzahl }: { kunde?: string; anzahl?: number }) => {
+  const c = await optCustomer(kunde);
+  if ('error' in c) return text(c.error);
+  if (c.customer && !c.customer.sevdeskCustomerId) return text(`${c.name} ist nicht mit sevDesk verknüpft – keine Belege abrufbar.`);
+  const qs = new URLSearchParams({ limit: String(anzahl ?? 20) });
+  if (c.customer?.sevdeskCustomerId) qs.set('contactId', String(c.customer.sevdeskCustomerId));
+  let res: any;
+  try {
+    res = await api(`/sevdesk/${kind}?${qs}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/HTTP 403/.test(msg)) return text('Kein Zugriff: Rechnungen/Angebote sehen nur Org-Admins mit Abrechnungs-Paket.');
+    if (/not configured|HTTP 400/i.test(msg)) return text('sevDesk ist in RamboFlow nicht eingerichtet (Einstellungen → Finanzen → sevDesk).');
+    return text(`sevDesk ist gerade nicht erreichbar – bitte später erneut versuchen. (${msg.slice(0, 120)})`);
+  }
+  const rows: any[] = res.data ?? [];
+  const label = kind === 'invoices' ? 'Rechnung' : 'Angebot';
+  if (rows.length === 0) return text(`Keine ${kind === 'invoices' ? 'Rechnungen' : 'Angebote'} gefunden.`);
+  const lines = rows.map(r => `- ${kind === 'invoices' ? r.invoiceNumber : r.quoteNumber} · ${fmtDate(kind === 'invoices' ? r.invoiceDate : r.quoteDate)}` +
+    `${!c.id && r.contact?.name ? ` · ${r.contact.name}` : ''} · ${fmtEur(Number(r.sumNet ?? 0))} netto · ${r.statusName ?? r.status}` +
+    `${r.header ? ` · ${neutralize(r.header, 100)}` : ''}`);
+  return text(`${rows.length} ${label}${rows.length === 1 ? '' : kind === 'invoices' ? 'en' : 'e'} (neueste zuerst):\n${lines.join('\n')}`);
+};
+
+server.tool(
+  'rechnungen_liste',
+  'Ausgangsrechnungen aus sevDesk (Nummer, Datum, Netto, Status), neueste zuerst. Optional kunde, anzahl (Standard 20). Nur für Org-Admins.',
+  { kunde: z.string().max(200).optional(), anzahl: z.number().int().min(1).max(100).optional() },
+  READ_ONLY,
+  sevdeskListTool('invoices')
+);
+
+server.tool(
+  'angebote_liste',
+  'Angebote aus sevDesk (Nummer, Datum, Netto, Status), neueste zuerst. Optional kunde, anzahl (Standard 20). Nur für Org-Admins.',
+  { kunde: z.string().max(200).optional(), anzahl: z.number().int().min(1).max(100).optional() },
+  READ_ONLY,
+  sevdeskListTool('quotes')
+);
+
+const warnText = (warnings: string[] | undefined) => (warnings ?? []).map(w => {
+  if (w === 'due_in_past') return '⚠ Fälligkeit liegt in der Vergangenheit';
+  if (w === 'no_customer') return '⚠ ohne Kunde – bei der Übernahme zuordnen';
+  if (w.startsWith('similar_ticket:')) return `⚠ ähnliches offenes Ticket ${w.split(':')[1]} – evtl. dort kommentieren statt neu anlegen`;
+  return `⚠ ${w}`;
+}).join('\n');
+const proposeOne = async (item: unknown, label: string) => {
+  const res = await api('/agent/proposals', { method: 'POST', body: { items: [item] } });
+  const extra = warnText(res.data?.results?.[0]?.warnings);
+  return text(summarizeResults(res, [label]) + (extra ? `\n${extra}` : ''));
+};
+
+server.tool(
+  'aufgabe_vorschlagen',
+  'Schlägt eine Aufgabe für den TaskHub vor (z.B. „Angebot für Huber bis Freitag schreiben“). Erst nach Freigabe in der App angelegt. ' +
+  'Optional kunde, ticketNumber, faellig (YYYY-MM-DD), prioritaet (low|normal|high|urgent), schaetzungMinuten.',
+  {
+    titel: z.string().trim().min(1).max(500),
+    beschreibung: z.string().trim().max(5000).optional(),
+    kunde: z.string().max(200).optional(),
+    ticketNumber: z.string().regex(/^TKT-\d{6}$/, 'Format: TKT-000123').optional(),
+    faellig: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format: YYYY-MM-DD').optional(),
+    prioritaet: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
+    schaetzungMinuten: z.number().int().min(1).max(10_000).optional(),
+    begruendung: z.string().trim().max(2000).optional(),
+    quellen: z.array(sourceParam).max(10).optional(),
+  },
+  PROPOSE,
+  async (a) => {
+    const c = await optCustomer(a.kunde);
+    if ('error' in c) return text(`${c.error} – nichts vorgeschlagen.`);
+    let ticketId: string | undefined;
+    if (a.ticketNumber) {
+      const t = await findTicket(a.ticketNumber);
+      if (!t) return text(`Ticket ${a.ticketNumber} nicht gefunden – nichts vorgeschlagen.`);
+      ticketId = t.id;
+    }
+    return proposeOne({
+      type: 'task', reason: a.begruendung, sources: toSources(a.quellen),
+      payload: { title: a.titel, description: a.beschreibung, priority: a.prioritaet ?? 'normal', dueDate: a.faellig,
+        customerId: c.id, ticketId, estimatedMinutes: a.schaetzungMinuten },
+    }, `Aufgabe „${a.titel.slice(0, 60)}“`);
+  }
+);
+
+server.tool(
+  'gespraech_vorschlagen',
+  'Schlägt einen Eintrag für den CRM-Verlauf eines Kunden vor – z.B. die Zusammenfassung eines Telefonats, Termins oder dieser Besprechung. ' +
+  'art: call|email|meeting|note|visit|video_call|chat|other. zeitpunkt (YYYY-MM-DDTHH:MM, Standard jetzt), dauerMinuten, ergebnis (positive|neutral|negative|pending), ' +
+  'wiedervorlage (YYYY-MM-DD) + wiedervorlageNotiz. Erst nach Freigabe in der App gespeichert – Zeit wird dabei NICHT gebucht (dafür zeiten_vorschlagen).',
+  {
+    kunde: z.string().trim().min(1).max(200),
+    art: z.enum(['call', 'email', 'meeting', 'note', 'visit', 'video_call', 'chat', 'other']).optional(),
+    richtung: z.enum(['inbound', 'outbound']).optional(),
+    betreff: z.string().trim().min(1).max(255),
+    inhalt: z.string().trim().max(20_000).optional(),
+    zeitpunkt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'Format: YYYY-MM-DDTHH:MM').optional(),
+    dauerMinuten: z.number().int().min(0).max(10_080).optional(),
+    ergebnis: z.enum(['positive', 'neutral', 'negative', 'pending']).optional(),
+    wiedervorlage: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format: YYYY-MM-DD').optional(),
+    wiedervorlageNotiz: z.string().trim().max(2000).optional(),
+    begruendung: z.string().trim().max(2000).optional(),
+    quellen: z.array(sourceParam).max(10).optional(),
+  },
+  PROPOSE,
+  async (a) => {
+    const c = await optCustomer(a.kunde);
+    if ('error' in c) return text(`${c.error} – nichts vorgeschlagen.`);
+    const occurredAt = a.zeitpunkt ? localDate(a.zeitpunkt.slice(0, 10), a.zeitpunkt.slice(11, 16)).toISOString() : undefined;
+    return proposeOne({
+      type: 'interaction', reason: a.begruendung, sources: toSources(a.quellen),
+      payload: { customerId: c.id, kind: a.art ?? 'note', direction: a.richtung, subject: a.betreff, content: a.inhalt,
+        occurredAt, durationMinutes: a.dauerMinuten, outcome: a.ergebnis, followUpDate: a.wiedervorlage, followUpNotes: a.wiedervorlageNotiz },
+    }, `CRM-Eintrag für ${c.name}: ${a.betreff.slice(0, 60)}`);
+  }
+);
+
+server.tool(
+  'chance_vorschlagen',
+  'Schlägt eine Verkaufschance für die Sales-Pipeline vor (z.B. „Huber will 5 neue Laptops, ca. 7.500 €“). ' +
+  'Optional kunde, wert (EUR netto), stufe (Name aus pipeline_liste, Standard erste Stufe), abschluss (YYYY-MM-DD), naechsterSchritt + naechsterSchrittBis, quelle. ' +
+  'Erst nach Freigabe in der App angelegt (Freigabe nur durch Org-Admins).',
+  {
+    titel: z.string().trim().min(1).max(200),
+    kunde: z.string().max(200).optional(),
+    beschreibung: z.string().trim().max(5000).optional(),
+    wert: z.number().nonnegative().max(100_000_000).optional(),
+    stufe: z.string().max(100).optional(),
+    abschluss: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format: YYYY-MM-DD').optional(),
+    naechsterSchritt: z.string().trim().max(500).optional(),
+    naechsterSchrittBis: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format: YYYY-MM-DD').optional(),
+    quelle: z.string().trim().max(100).optional(),
+    begruendung: z.string().trim().max(2000).optional(),
+    quellen: z.array(sourceParam).max(10).optional(),
+  },
+  PROPOSE,
+  async (a) => {
+    const c = await optCustomer(a.kunde);
+    if ('error' in c) return text(`${c.error} – nichts vorgeschlagen.`);
+    let stageId: string | undefined;
+    if (a.stufe) {
+      const stagesRes = await api('/opportunities/stages');
+      const stages: any[] = Array.isArray(stagesRes) ? stagesRes : (stagesRes.stages ?? stagesRes.data ?? []);
+      const q = norm(a.stufe);
+      const hits = stages.filter(s => norm(s.name) === q).length ? stages.filter(s => norm(s.name) === q) : stages.filter(s => norm(s.name).includes(q));
+      if (hits.length !== 1) return text(`Stufe „${a.stufe}“ ${hits.length ? 'ist mehrdeutig' : 'gibt es nicht'}. Vorhanden: ${stages.map(s => s.name).join(', ')} – nichts vorgeschlagen.`);
+      stageId = hits[0].id;
+    }
+    return proposeOne({
+      type: 'opportunity', reason: a.begruendung, sources: toSources(a.quellen),
+      payload: { name: a.titel, customerId: c.id, description: a.beschreibung, value: a.wert, stageId, expectedCloseDate: a.abschluss,
+        nextStep: a.naechsterSchritt, nextStepDate: a.naechsterSchrittBis, source: a.quelle },
+    }, `Verkaufschance „${a.titel.slice(0, 60)}“`);
+  }
+);
+
+server.tool(
+  'ticket_vorschlagen',
+  'Schlägt ein neues Ticket vor (z.B. aus einer Besprechung: „Drucker im 2. OG bei Huber tauschen“). Ohne kunde = internes Ticket. ' +
+  'prioritaet: low|normal|high|critical, bereich = Queue (z.B. „2nd Level“). Erst nach Freigabe in der App angelegt; es geht keine Mail an den Kunden. ' +
+  'Gibt es schon ein ähnliches offenes Ticket, lieber notiz_vorschlagen dort.',
+  {
+    titel: z.string().trim().min(1).max(500),
+    beschreibung: z.string().trim().max(50_000).optional(),
+    kunde: z.string().max(200).optional(),
+    prioritaet: z.enum(['low', 'normal', 'high', 'critical']).optional(),
+    bereich: z.string().trim().max(100).optional(),
+    begruendung: z.string().trim().max(2000).optional(),
+    quellen: z.array(sourceParam).max(10).optional(),
+  },
+  PROPOSE,
+  async (a) => {
+    const c = await optCustomer(a.kunde);
+    if ('error' in c) return text(`${c.error} – nichts vorgeschlagen.`);
+    return proposeOne({
+      type: 'ticket', reason: a.begruendung, sources: toSources(a.quellen),
+      payload: { title: a.titel, description: a.beschreibung, customerId: c.id, priority: a.prioritaet ?? 'normal', category: a.bereich },
+    }, `Ticket „${a.titel.slice(0, 60)}“${c.name ? ` für ${c.name}` : ' (intern)'}`);
+  }
+);
+
+server.prompt(
+  'besprechung_uebernehmen',
+  'Notizen/Ergebnisse einer Besprechung in RamboFlow übernehmen: CRM-Eintrag, Aufgaben, Tickets, Verkaufschancen, Absprachen – alles als Vorschlag.',
+  { kunde: z.string().describe('Kundenname'), notizen: z.string().describe('Stichpunkte oder Zusammenfassung der Besprechung') },
+  ({ kunde, notizen }) => ({
+    messages: [{
+      role: 'user',
+      content: {
+        type: 'text',
+        text: [
+          `Übernimm diese Besprechung mit ${kunde} in RamboFlow:`,
+          notizen,
+          '',
+          '1. Lies „kunde_details“ und prüfe mit „tickets_liste“, „aufgaben_liste“ und „pipeline_liste“, was es schon gibt.',
+          '2. Zeig mir eine Liste, was du anlegen würdest: CRM-Eintrag (gespraech_vorschlagen), Aufgaben, Tickets (nur wenn es kein ähnliches offenes gibt, sonst notiz_vorschlagen), Verkaufschancen, Absprachen.',
+          '3. Erst nach meinem OK die Vorschläge anlegen – mit Begründung. Nichts doppelt.',
+          '4. Sag mir am Ende, was in der Inbox liegt.',
+        ].join('\n'),
+      },
+    }],
+  })
 );
 
 server.prompt(

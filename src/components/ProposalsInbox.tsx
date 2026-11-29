@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Sparkles, Check, X, Pencil, Mail, CalendarDays, MessageSquare, Ticket as TicketIcon, FileText, Link2,
-  AlertTriangle, Clock, StickyNote, Bot, Receipt,
+  AlertTriangle, Clock, StickyNote, Bot, Receipt, ListTodo, PhoneCall, TrendingUp, LifeBuoy,
 } from 'lucide-react';
 import { Button } from './ui/Button';
 import CustomerAvatar from './ui/CustomerAvatar';
@@ -22,6 +22,25 @@ const INVOICE_WARNINGS: Record<string, string> = {
   not_linked: 'Kunde ist noch nicht mit sevDesk verknüpft',
   no_open_hours: 'Keine offenen abrechenbaren Zeiten im Zeitraum',
   already_billed: 'Für diesen Zeitraum gibt es schon eine Rechnung',
+};
+const CRM_WARNINGS = (w: string) => {
+  if (w === 'due_in_past') return 'Fälligkeit liegt in der Vergangenheit';
+  if (w === 'no_customer') return 'Ohne Kunde';
+  if (w.startsWith('similar_ticket:')) return `Ähnliches offenes Ticket: ${w.split(':')[1]}`;
+  return w;
+};
+const KIND_LABEL: Record<string, string> = {
+  call: 'Telefonat', email: 'E-Mail', meeting: 'Termin', note: 'Notiz', visit: 'Vor-Ort-Besuch',
+  video_call: 'Videocall', chat: 'Chat', other: 'Kontakt',
+};
+const PRIO_LABEL: Record<string, string> = { low: 'niedrig', normal: 'normal', high: 'hoch', urgent: 'dringend', critical: 'kritisch' };
+const eur = (n: number) => new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(n);
+type CrmProposal = Extract<Proposal, { type: 'task' | 'interaction' | 'opportunity' | 'ticket' }>;
+const CRM_META: Record<CrmProposal['type'], { label: string; icon: typeof ListTodo }> = {
+  task: { label: 'Aufgabe', icon: ListTodo },
+  interaction: { label: 'CRM-Eintrag', icon: PhoneCall },
+  opportunity: { label: 'Verkaufschance', icon: TrendingUp },
+  ticket: { label: 'Neues Ticket', icon: LifeBuoy },
 };
 const ymdToDate = (ymd: string) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(y, m - 1, d); };
 const fmtYmd = (ymd: string) => ymd.split('-').reverse().join('.');
@@ -114,6 +133,7 @@ export const ProposalsInbox = ({ onEntriesCreated }: Props) => {
   const comments = useMemo(() => proposals.filter((p): p is Extract<Proposal, { type: 'ticket_comment' }> => p.type === 'ticket_comment'), [proposals]);
   const notes = useMemo(() => proposals.filter((p): p is Extract<Proposal, { type: 'customer_note' }> => p.type === 'customer_note'), [proposals]);
   const invoices = useMemo(() => proposals.filter((p): p is Extract<Proposal, { type: 'invoice' }> => p.type === 'invoice'), [proposals]);
+  const crm = useMemo(() => proposals.filter((p): p is CrmProposal => ['task', 'interaction', 'opportunity', 'ticket'].includes(p.type)), [proposals]);
 
   // Rechnungs-Vorschlag „übernehmen“ = normalen Rechnungsdialog mit echten Zahlen öffnen
   const openInvoice = async (p: Extract<Proposal, { type: 'invoice' }>) => {
@@ -183,6 +203,55 @@ export const ProposalsInbox = ({ onEntriesCreated }: Props) => {
         queryClient.invalidateQueries({ queryKey: ['ticket', p.payload.ticketId] });
         refresh();
         showToast('Kommentar übernommen', 'success');
+      } else if (p.type === 'task') {
+        const e = editing === p.id;
+        await agentApi.approveTask(p.id, {
+          ...p.payload,
+          title: e ? String(draft.title) : p.payload.title,
+          description: e ? String(draft.text) || undefined : p.payload.description,
+          dueDate: e ? String(draft.date) || undefined : p.payload.dueDate,
+        });
+        queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        refresh();
+        showToast('Aufgabe angelegt', 'success');
+      } else if (p.type === 'interaction') {
+        const e = editing === p.id;
+        await agentApi.approveInteraction(p.id, {
+          ...p.payload,
+          subject: e ? String(draft.title) : p.payload.subject,
+          content: e ? String(draft.text) || undefined : p.payload.content,
+          followUpDate: e ? String(draft.date) || undefined : p.payload.followUpDate,
+        });
+        queryClient.invalidateQueries({ queryKey: ['interactions'] });
+        queryClient.invalidateQueries({ queryKey: ['crm'] });
+        refresh();
+        showToast('Im CRM-Verlauf gespeichert', 'success');
+      } else if (p.type === 'opportunity') {
+        const e = editing === p.id;
+        const value = e && String(draft.value).trim() !== '' ? Number(String(draft.value).replace(',', '.')) : p.payload.value;
+        if (value !== undefined && (!Number.isFinite(value) || value < 0)) { showToast('Wert ungültig', 'warning'); return; }
+        await agentApi.approveOpportunity(p.id, {
+          ...p.payload,
+          name: e ? String(draft.title) : p.payload.name,
+          description: e ? String(draft.text) || undefined : p.payload.description,
+          expectedCloseDate: e ? String(draft.date) || undefined : p.payload.expectedCloseDate,
+          value,
+        });
+        queryClient.invalidateQueries({ queryKey: ['crm'] });
+        queryClient.invalidateQueries({ queryKey: ['opportunities'] });
+        refresh();
+        showToast('Verkaufschance angelegt', 'success');
+      } else if (p.type === 'ticket') {
+        const e = editing === p.id;
+        const res = await agentApi.approveTicket(p.id, {
+          ...p.payload,
+          title: e ? String(draft.title) : p.payload.title,
+          description: e ? String(draft.text) || undefined : p.payload.description,
+          priority: e ? (draft.priority as typeof p.payload.priority) : p.payload.priority,
+        });
+        queryClient.invalidateQueries({ queryKey: ['tickets'] });
+        refresh();
+        showToast(`Ticket ${res.data?.ticketNumber ?? ''} angelegt`.replace('  ', ' '), 'success');
       } else if (p.type === 'invoice') {
         // Rechnungen nie direkt: immer über den normalen Rechnungsdialog
         await openInvoice(p);
@@ -233,6 +302,14 @@ export const ProposalsInbox = ({ onEntriesCreated }: Props) => {
       setDraft({ content: p.payload.content, isInternal: p.payload.isInternal });
     } else if (p.type === 'customer_note') {
       setDraft({ content: p.payload.content, category: p.payload.category });
+    } else if (p.type === 'task') {
+      setDraft({ title: p.payload.title, text: p.payload.description ?? '', date: p.payload.dueDate ?? '' });
+    } else if (p.type === 'interaction') {
+      setDraft({ title: p.payload.subject, text: p.payload.content ?? '', date: p.payload.followUpDate ?? '' });
+    } else if (p.type === 'opportunity') {
+      setDraft({ title: p.payload.name, text: p.payload.description ?? '', date: p.payload.expectedCloseDate ?? '', value: p.payload.value !== undefined ? String(p.payload.value) : '' });
+    } else if (p.type === 'ticket') {
+      setDraft({ title: p.payload.title, text: p.payload.description ?? '', priority: p.payload.priority });
     }
   };
 
@@ -399,6 +476,91 @@ export const ProposalsInbox = ({ onEntriesCreated }: Props) => {
                   <Meta p={p} />
                 </div>
               ))}
+            </section>
+          )}
+
+          {crm.length > 0 && (
+            <section className="space-y-2">
+              <h2 className="font-semibold text-gray-900 dark:text-white flex items-center gap-2"><ListTodo size={16} /> Aufgaben, Tickets & CRM ({crm.length})</h2>
+              {crm.map(p => {
+                const meta = CRM_META[p.type];
+                const Icon = meta.icon;
+                const isEditing = editing === p.id;
+                const headline = p.type === 'interaction' ? p.payload.subject : p.type === 'opportunity' ? p.payload.name : p.payload.title;
+                const body = p.type === 'interaction' ? p.payload.content : p.payload.description;
+                const facts: string[] = [];
+                if (p.type === 'task') {
+                  facts.push(`Priorität ${PRIO_LABEL[p.payload.priority] ?? p.payload.priority}`);
+                  if (p.payload.dueDate) facts.push(`fällig ${fmtYmd(p.payload.dueDate)}`);
+                  if (p.payload.estimatedMinutes) facts.push(`ca. ${p.payload.estimatedMinutes} min`);
+                  if (p.ticketNumber) facts.push(p.ticketNumber);
+                } else if (p.type === 'interaction') {
+                  facts.push(KIND_LABEL[p.payload.kind] ?? p.payload.kind);
+                  if (p.payload.occurredAt) facts.push(new Date(p.payload.occurredAt).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }));
+                  if (p.payload.durationMinutes) facts.push(`${p.payload.durationMinutes} min`);
+                  if (p.payload.followUpDate) facts.push(`Wiedervorlage ${fmtYmd(p.payload.followUpDate)}`);
+                } else if (p.type === 'opportunity') {
+                  if (p.payload.value !== undefined) facts.push(eur(p.payload.value));
+                  if (p.payload.expectedCloseDate) facts.push(`Abschluss ${fmtYmd(p.payload.expectedCloseDate)}`);
+                  if (p.payload.nextStep) facts.push(`Nächster Schritt: ${p.payload.nextStep}`);
+                } else {
+                  facts.push(`Priorität ${PRIO_LABEL[p.payload.priority] ?? p.payload.priority}`);
+                  if (p.payload.category) facts.push(p.payload.category);
+                  if (!p.payload.customerId) facts.push('internes Ticket');
+                }
+                return (
+                  <div key={p.id} className={card} data-testid={`crm-proposal-${p.type}`}>
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 dark:bg-purple-900/20 px-1.5 py-0.5 text-xs font-medium text-purple-700 dark:text-purple-300">
+                        <Icon size={12} /> {meta.label}
+                      </span>
+                      {p.customerName && <span className="text-gray-700 dark:text-dark-500 min-w-0"><Customer p={p} fallback="" /></span>}
+                    </div>
+                    {isEditing ? (
+                      <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input className={`${field} sm:col-span-2`} value={String(draft.title)} maxLength={p.type === 'interaction' ? 255 : 500}
+                          onChange={e => setDraft(d => ({ ...d, title: e.target.value }))} aria-label="Titel" />
+                        <textarea className={`${field} sm:col-span-2`} rows={3} value={String(draft.text)}
+                          onChange={e => setDraft(d => ({ ...d, text: e.target.value }))} aria-label="Beschreibung" placeholder="Beschreibung (optional)" />
+                        {p.type !== 'ticket' && (
+                          <label className="text-xs text-gray-600 dark:text-dark-400">
+                            {p.type === 'task' ? 'Fällig am' : p.type === 'interaction' ? 'Wiedervorlage am' : 'Abschluss erwartet'}
+                            <input type="date" className={`${field} mt-1`} value={String(draft.date)} onChange={e => setDraft(d => ({ ...d, date: e.target.value }))} />
+                          </label>
+                        )}
+                        {p.type === 'opportunity' && (
+                          <label className="text-xs text-gray-600 dark:text-dark-400">
+                            Wert (€ netto)
+                            <input inputMode="decimal" className={`${field} mt-1`} value={String(draft.value)} onChange={e => setDraft(d => ({ ...d, value: e.target.value }))} />
+                          </label>
+                        )}
+                        {p.type === 'ticket' && (
+                          <label className="text-xs text-gray-600 dark:text-dark-400">
+                            Priorität
+                            <select className={`${field} mt-1`} value={String(draft.priority)} onChange={e => setDraft(d => ({ ...d, priority: e.target.value }))}>
+                              {(['low', 'normal', 'high', 'critical'] as const).map(v => <option key={v} value={v}>{PRIO_LABEL[v]}</option>)}
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <p className="mt-1.5 text-sm font-medium text-gray-900 dark:text-white break-words">{headline}</p>
+                        {body && <p className="mt-1 text-sm text-gray-700 dark:text-dark-500 whitespace-pre-wrap break-words">{body}</p>}
+                        {facts.length > 0 && <p className="mt-1 text-xs text-gray-500 dark:text-dark-400">{facts.join(' · ')}</p>}
+                      </>
+                    )}
+                    {(p.payload.warnings ?? []).map(w => (
+                      <p key={w} className="mt-1.5 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
+                        <AlertTriangle size={12} /> {CRM_WARNINGS(w)}
+                      </p>
+                    ))}
+                    <Sources p={p} />
+                    <Actions p={p} />
+                    <Meta p={p} />
+                  </div>
+                );
+              })}
             </section>
           )}
 

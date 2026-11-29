@@ -40,6 +40,7 @@ import * as m038 from './038-interaction-email-meta';
 import * as m039 from './039-ticket-alert-dedupe';
 import * as m040 from './040-clean-legacy-email-descriptions';
 import * as m041 from './041-bookstack';
+import * as m042 from './042-agent-crm-proposals';
 
 export interface Migration {
   name: string;
@@ -93,4 +94,5 @@ export const MIGRATIONS: Migration[] = [
   { name: '039-ticket-alert-dedupe', run: m039.run },
   { name: '040-clean-legacy-email-descriptions', run: m040.run },
   { name: '041-bookstack', run: m041.run },
+  { name: '042-agent-crm-proposals', run: m042.run },
 ];

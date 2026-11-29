@@ -29,6 +29,8 @@ const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v)
 const NOTE_CATEGORIES = ['billing', 'technical', 'contact', 'general'] as const;
 const ENTRY_SCOPES = ['customer_project', 'internal', 'absence'] as const;
 const MAX_ENTRY_HOURS = 16;
+const INTERACTION_KINDS = ['call', 'email', 'meeting', 'note', 'visit', 'video_call', 'chat', 'other'] as const;
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format: YYYY-MM-DD');
 
 const sourceSchema = z.object({
   kind: z.enum(['email', 'calendar', 'chat', 'ticket', 'document', 'other']),
@@ -89,6 +91,65 @@ const itemSchema = z.discriminatedUnion('type', [
       header: z.string().trim().max(500).optional(),
       headText: z.string().trim().max(5000).optional(),
       note: z.string().trim().max(2000).optional(),
+    }),
+  }),
+  // Aufgabe (TaskHub) — Übernahme über POST /tasks mit proposalId
+  z.object({
+    type: z.literal('task'),
+    ...common,
+    payload: z.object({
+      title: z.string().trim().min(1).max(500),
+      description: z.string().trim().max(5000).optional(),
+      priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'),
+      dueDate: ymd.optional(),
+      customerId: z.string().min(1).max(100).optional(),
+      ticketId: z.string().uuid().optional(),
+      estimatedMinutes: z.number().int().min(1).max(10_000).optional(),
+    }),
+  }),
+  // CRM-Interaktion (Gesprächsnotiz, Mail, Termin …) — POST /interactions
+  z.object({
+    type: z.literal('interaction'),
+    ...common,
+    payload: z.object({
+      customerId: z.string().min(1).max(100),
+      kind: z.enum(INTERACTION_KINDS).default('note'),
+      direction: z.enum(['inbound', 'outbound']).optional(),
+      subject: z.string().trim().min(1).max(255),
+      content: z.string().trim().max(20_000).optional(),
+      occurredAt: z.string().datetime({ offset: true }).optional(),
+      durationMinutes: z.number().int().min(0).max(10_080).optional(),
+      outcome: z.enum(['positive', 'neutral', 'negative', 'pending']).optional(),
+      followUpDate: ymd.optional(),
+      followUpNotes: z.string().trim().max(2000).optional(),
+    }),
+  }),
+  // Verkaufschance (Pipeline) — POST /opportunities
+  z.object({
+    type: z.literal('opportunity'),
+    ...common,
+    payload: z.object({
+      name: z.string().trim().min(1).max(200),
+      customerId: z.string().min(1).max(100).optional(),
+      description: z.string().trim().max(5000).optional(),
+      value: z.number().nonnegative().max(100_000_000).optional(),
+      stageId: z.string().uuid().optional(),
+      expectedCloseDate: ymd.optional(),
+      nextStep: z.string().trim().max(500).optional(),
+      nextStepDate: ymd.optional(),
+      source: z.string().trim().max(100).optional(),
+    }),
+  }),
+  // Neues Ticket — POST /tickets (ohne Kunde = internes Ticket)
+  z.object({
+    type: z.literal('ticket'),
+    ...common,
+    payload: z.object({
+      title: z.string().trim().min(1).max(500),
+      description: z.string().trim().max(50_000).optional(),
+      customerId: z.string().min(1).max(100).optional(),
+      priority: z.enum(['low', 'normal', 'high', 'critical']).default('normal'),
+      category: z.string().trim().max(100).optional(),
     }),
   }),
 ]);
@@ -193,6 +254,86 @@ async function checkItem(item: ProposalItem, userId: string, organizationId: str
       payload: p,
     };
   }
+  if (item.type === 'task') {
+    const p = item.payload;
+    let customer: { id: string; name: string } | undefined;
+    if (p.customerId) {
+      customer = await customerInOrg(p.customerId, organizationId);
+      if (!customer) return { error: 'Kunde nicht gefunden' };
+    }
+    let ticketNumber: string | null = null;
+    if (p.ticketId) {
+      const t = await query('SELECT ticket_number, customer_id FROM tickets WHERE id = $1 AND organization_id = $2', [p.ticketId, organizationId]);
+      if (!t.rows[0]) return { error: 'Ticket nicht gefunden' };
+      ticketNumber = t.rows[0].ticket_number;
+      if (!customer && t.rows[0].customer_id) customer = await customerInOrg(String(t.rows[0].customer_id), organizationId);
+    }
+    const warnings: string[] = [];
+    if (p.dueDate && Date.parse(`${p.dueDate}T23:59:59Z`) < Date.now() - 86_400_000) warnings.push('due_in_past');
+    return {
+      customerId: customer?.id ?? null, ticketId: p.ticketId ?? null, warnings,
+      title: item.title || `Aufgabe: ${p.title}${ticketNumber ? ` (${ticketNumber})` : customer ? ` · ${customer.name}` : ''}`,
+      payload: { ...p, customerId: customer?.id },
+    };
+  }
+  if (item.type === 'interaction') {
+    const p = item.payload;
+    const c = await customerInOrg(p.customerId, organizationId);
+    if (!c) return { error: 'Kunde nicht gefunden' };
+    if (p.occurredAt && Date.parse(p.occurredAt) > Date.now() + 5 * 60_000) return { error: 'Gespräch liegt in der Zukunft' };
+    const kindLabel: Record<string, string> = {
+      call: 'Telefonat', email: 'E-Mail', meeting: 'Termin', note: 'Notiz', visit: 'Vor-Ort-Besuch',
+      video_call: 'Videocall', chat: 'Chat', other: 'Kontakt',
+    };
+    return {
+      customerId: c.id, ticketId: null, warnings: [],
+      title: item.title || `${kindLabel[p.kind] ?? 'Kontakt'} mit ${c.name}: ${p.subject}`,
+      payload: p,
+    };
+  }
+  if (item.type === 'opportunity') {
+    const p = item.payload;
+    let customer: { id: string; name: string } | undefined;
+    if (p.customerId) {
+      customer = await customerInOrg(p.customerId, organizationId);
+      if (!customer) return { error: 'Kunde nicht gefunden' };
+    }
+    if (p.stageId) {
+      const st = await query('SELECT id FROM pipeline_stages WHERE id = $1 AND organization_id = $2', [p.stageId, organizationId]);
+      if (!st.rows[0]) return { error: 'Pipeline-Stufe nicht gefunden' };
+    }
+    const warnings: string[] = [];
+    if (!customer) warnings.push('no_customer');
+    return {
+      customerId: customer?.id ?? null, ticketId: null, warnings,
+      title: item.title || `Verkaufschance: ${p.name}${customer ? ` · ${customer.name}` : ''}`,
+      payload: p,
+    };
+  }
+  if (item.type === 'ticket') {
+    const p = item.payload;
+    let customer: { id: string; name: string } | undefined;
+    if (p.customerId) {
+      customer = await customerInOrg(p.customerId, organizationId);
+      if (!customer) return { error: 'Kunde nicht gefunden' };
+    }
+    const warnings: string[] = [];
+    // Ähnliches offenes Ticket? (gleicher Kunde, Titel enthält sich gegenseitig)
+    const similar = await query(
+      `SELECT ticket_number FROM tickets
+        WHERE organization_id = $1 AND customer_id IS NOT DISTINCT FROM $2
+          AND status NOT IN ('resolved', 'closed', 'archived')
+          AND (LOWER(title) = LOWER($3) OR POSITION(LOWER($3) IN LOWER(title)) > 0)
+        LIMIT 1`,
+      [organizationId, customer?.id ?? null, p.title]
+    );
+    if (similar.rows[0]) warnings.push(`similar_ticket:${similar.rows[0].ticket_number}`);
+    return {
+      customerId: customer?.id ?? null, ticketId: null, warnings,
+      title: item.title || `Neues Ticket: ${p.title}${customer ? ` · ${customer.name}` : ' (intern)'}`,
+      payload: p,
+    };
+  }
   const c = await customerInOrg(item.payload.customerId, organizationId);
   if (!c) return { error: 'Kunde nicht gefunden' };
   return {
@@ -222,9 +363,17 @@ router.post('/proposals', requireAgentPackage, requireOrgRole('member'), validat
       }
       // Doppelte offene Vorschläge (gleiches Ziel) nicht erneut anlegen —
       // der Agent darf denselben Monatsabschluss gefahrlos zweimal laufen lassen
-      const dupKey = item.type === 'time_entry'
-        ? ['startTime', 'endTime'] : item.type === 'ticket_comment' ? ['ticketId', 'content']
-        : item.type === 'invoice' ? ['customerId', 'periodStart'] : ['customerId', 'content'];
+      const DUP_KEYS: Record<ProposalItem['type'], [string, string]> = {
+        time_entry: ['startTime', 'endTime'],
+        ticket_comment: ['ticketId', 'content'],
+        invoice: ['customerId', 'periodStart'],
+        customer_note: ['customerId', 'content'],
+        task: ['title', 'title'],
+        interaction: ['customerId', 'subject'],
+        opportunity: ['name', 'name'],
+        ticket: ['title', 'title'],
+      };
+      const dupKey = DUP_KEYS[item.type];
       const dup = await query(
         `SELECT id FROM agent_proposals
           WHERE user_id = $1 AND type = $2 AND status = 'pending'
