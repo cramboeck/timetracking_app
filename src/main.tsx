@@ -9,6 +9,7 @@ import { CustomerPortal } from './components/portal/CustomerPortal.tsx'
 import { ResetPasswordPage } from './components/ResetPasswordPage.tsx'
 import MaintenanceApproval from './components/MaintenanceApproval.tsx'
 import { LabelLanding } from './components/assets/LabelLanding.tsx'
+import { TicketFeedbackPage } from './components/TicketFeedbackPage.tsx'
 import AdminRoute from './components/AdminRoute.tsx'
 import { AuthProvider } from './contexts/AuthContext.tsx'
 import { FeaturesProvider } from './contexts/FeaturesContext.tsx'
@@ -118,6 +119,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                      lives at the root — every path renders CustomerPortal,
                      which handles /, /activate and /tickets/:id internally. */
                   <Routes>
+                    <Route path="/feedback/:token" element={<TicketFeedbackPage />} />
                     <Route path="/*" element={<CustomerPortal />} />
                   </Routes>
                 ) : (
@@ -135,6 +137,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 
                     {/* QR-Etikett eines Geräts (öffentlich; Techniker → Gerät) */}
                     <Route path="/l/:token" element={<LabelLanding />} />
+
+                    {/* Kundenbewertung nach Ticket-Abschluss (öffentlich, signierter Link) */}
+                    <Route path="/feedback/:token" element={<TicketFeedbackPage />} />
 
                     {/* Customer Portal (separate from main app) */}
                     <Route path="/portal" element={<CustomerPortal />} />

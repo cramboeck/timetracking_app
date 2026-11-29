@@ -610,6 +610,28 @@ class EmailService {
     return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 20px 0;"><tr>${cells}</tr></table>`;
   }
 
+  /** Bewertung 1–5 als Link-Knöpfe (Outlook-sicher); speichert erst auf der Seite per Klick */
+  private emailRating(feedbackUrl: string): string {
+    const opts: Array<[number, string, string]> = [
+      [1, '😞', 'Schlecht'], [2, '🙁', 'Mäßig'], [3, '😐', 'Okay'], [4, '🙂', 'Gut'], [5, '😄', 'Sehr gut'],
+    ];
+    const cells = opts.map(([r, emoji, label]) => `
+          <td width="20%" align="center" style="padding: 0 3px;">
+            <a href="${escapeHtml(`${feedbackUrl}?r=${r}`)}" style="display: block; text-decoration: none; border: 1px solid #E5E7EB; border-radius: 8px; padding: 10px 2px 8px 2px; background-color: #FFFFFF;">
+              <span style="display: block; font-size: 24px; line-height: 28px;">${emoji}</span>
+              <span style="display: block; font-size: 11px; line-height: 15px; color: #4B5563; margin-top: 2px;">${label}</span>
+            </a>
+          </td>`).join('');
+    return `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 6px 0 8px 0;">
+        <tr><td style="background-color: #F9FAFB; border-radius: 10px; padding: 16px 14px;">
+          <p style="margin: 0 0 4px 0; font-size: 15px; font-weight: 600; color: #111827; text-align: center;">Wie zufrieden waren Sie mit der Bearbeitung?</p>
+          <p style="margin: 0 0 12px 0; font-size: 12px; color: #6B7280; text-align: center;">Dauert nur einen Moment – Ihr Feedback hilft uns, besser zu werden.</p>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>${cells}</tr></table>
+        </td></tr>
+      </table>`;
+  }
+
   /** Farbiger Hinweis-Kasten (z.B. „Wir brauchen Ihre Rückmeldung“) */
   private emailCallout(text: string, tone: 'info' | 'success' | 'warning'): string {
     const c = { info: ['#EFF6FF', '#1E40AF', '#BFDBFE'], success: ['#ECFDF5', '#065F46', '#A7F3D0'], warning: ['#FFFBEB', '#92400E', '#FDE68A'] }[tone];
@@ -1357,10 +1379,12 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     oldStatus: string;
     newStatus: string;
     portalUrl: string;
+    /** Link zur Bewertungsseite (ohne ?r=) — nur bei Abschluss */
+    feedbackUrl?: string;
   }): Promise<boolean> {
-    const { to, customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl } = data;
+    const { to, customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl, feedbackUrl } = data;
 
-    const html = this.generateTicketStatusChangeHTML(customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl);
+    const html = this.generateTicketStatusChangeHTML(customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl, feedbackUrl);
     const text = this.generateTicketStatusChangeText(customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl);
 
     return await this.sendEmail({
@@ -1693,7 +1717,8 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     ticketTitle: string,
     oldStatus: string,
     newStatus: string,
-    portalUrl: string
+    portalUrl: string,
+    feedbackUrl?: string,
   ): string {
     const reopened = ['resolved', 'closed'].includes(oldStatus) && ['open', 'in_progress'].includes(newStatus);
     const variants: Record<string, { title: string; lead: string; extra: string; cta: string }> = {
@@ -1735,6 +1760,7 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
       ${this.emailTicketCard(ticketNumber, ticketTitle)}
       ${this.emailProgress(newStatus)}
       ${v.extra}
+      ${feedbackUrl ? this.emailRating(feedbackUrl) : ''}
     `;
 
     return this.generateEmailWrapper(v.title, content, {

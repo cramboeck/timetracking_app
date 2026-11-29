@@ -259,6 +259,8 @@ export interface Ticket {
   customerColor?: string | null;
   customerLogoUrl?: string | null;
   alertCount?: number | null;
+  satisfactionRating?: number | null;
+  satisfactionFeedback?: string | null;
   lastAlertAt?: string | null;
   lastActivityAt?: string | null;
   lastActivityKind?: 'customer_reply' | 'reply' | 'note' | 'email_in' | 'email_out' | null;

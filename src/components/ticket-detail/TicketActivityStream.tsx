@@ -64,6 +64,7 @@ function activityText(a: TicketActivity): { text: string; icon: typeof Mail } {
     case 'reopened': return { text: `${actor} hat das Ticket wieder geöffnet`, icon: RotateCcw };
     case 'archived': return { text: `${actor} hat das Ticket archiviert`, icon: RotateCcw };
     case 'merged': return { text: `Mit einem anderen Ticket zusammengeführt`, icon: Merge };
+    case 'feedback_received': return { text: `Kundenbewertung: ${'★'.repeat(Number(a.newValue) || 0)}${'☆'.repeat(5 - (Number(a.newValue) || 0))}${(a.metadata as { comment?: string } | null)?.comment ? ` – „${(a.metadata as { comment?: string }).comment}“` : ''}`, icon: Star };
     case 'alert_repeated': return { text: `Monitoring-Alarm erneut aufgetreten (${a.newValue}×)`, icon: Activity };
     case 'rating_added': return { text: `${actor} hat eine Bewertung abgegeben`, icon: Star };
     case 'order_update': return { text: a.newValue || 'Bestellung aktualisiert', icon: ShoppingCart };

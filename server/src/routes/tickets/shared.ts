@@ -374,6 +374,8 @@ export function transformTicket(row: any) {
     customerColor: row.customer_color ?? null,
     customerLogoUrl: row.customer_logo_url ?? null,
     alertCount: row.alert_count != null ? Number(row.alert_count) : null,
+    satisfactionRating: row.satisfaction_rating != null ? Number(row.satisfaction_rating) : null,
+    satisfactionFeedback: row.satisfaction_feedback ?? null,
     lastAlertAt: row.last_alert_at?.toISOString?.() ?? null,
     lastActivityAt: row.last_activity_at?.toISOString?.() ?? null,
     lastActivityKind: row.last_activity_kind ?? null,

@@ -60,6 +60,7 @@ import agentRoutes from './routes/agent';
 import purchaseOrderRoutes from './routes/purchase-orders';
 import callLogRoutes from './routes/call-log';
 import assetToolsRoutes, { publicAssetLabelRouter } from './routes/asset-tools';
+import publicTicketFeedbackRouter from './routes/public-ticket-feedback';
 import interactionsRoutes from './routes/interactions';
 import opportunitiesRoutes from './routes/opportunities';
 import customerMetricsRoutes from './routes/customer-metrics';
@@ -161,6 +162,8 @@ app.use('/api/assets', assetToolsRoutes);
 app.use('/api/assets', assetsRoutes);
 // Öffentlich (ohne Login): Etiketten-QR /l/<token> → nur Asset-ID + Support-Kontakt
 app.use('/api/public/asset-label', publicAssetLabelRouter);
+// Öffentlich (ohne Login): Kundenbewertung nach Ticket-Abschluss (signierter Link)
+app.use('/api/public/ticket-feedback', publicTicketFeedbackRouter);
 app.use('/api/interactions', interactionsRoutes);
 app.use('/api/opportunities', opportunitiesRoutes);
 app.use('/api/customer-metrics', customerMetricsRoutes);

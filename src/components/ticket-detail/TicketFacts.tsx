@@ -1,4 +1,4 @@
-import { Building2, UserCircle2, Timer, Activity, Monitor, CalendarClock, Mail, Globe, Smartphone, Pencil } from 'lucide-react';
+import { Building2, UserCircle2, Timer, Activity, Monitor, CalendarClock, Mail, Globe, Smartphone, Pencil, Star } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Ticket } from './types';
 import { relativeTime, remainingTime } from '../../utils/relativeTime';
@@ -47,9 +47,11 @@ export function TicketFacts({ ticket }: { ticket: Ticket }) {
     }
   }
   const src = SOURCE[ticket.source || 'manual'] || SOURCE.manual;
+  const rating = ticket.satisfactionRating ?? null;
+  const rated = rating != null && rating > 0;
 
   return (
-    <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-5 gap-y-3 rounded-xl border border-gray-200 dark:border-dark-border bg-gray-50/70 dark:bg-dark-100 px-4 py-3">
+    <div className={`mt-3 grid grid-cols-2 sm:grid-cols-3 ${rated ? 'lg:grid-cols-7' : 'lg:grid-cols-6'} gap-x-5 gap-y-3 rounded-xl border border-gray-200 dark:border-dark-border bg-gray-50/70 dark:bg-dark-100 px-4 py-3`}>
       <Fact icon={Building2} label="Kunde">{ticket.customerId ? (ticket.customerName || 'Kunde') : 'Intern'}</Fact>
       <Fact icon={UserCircle2} label="Bearbeiter" tone={ticket.assigneeName ? undefined : 'text-gray-400 dark:text-dark-400'}>
         {ticket.assigneeName || 'Nicht zugewiesen'}
@@ -61,6 +63,11 @@ export function TicketFacts({ ticket }: { ticket: Ticket }) {
       {ticket.deviceName
         ? <Fact icon={Monitor} label="Gerät">{ticket.deviceName}</Fact>
         : <Fact icon={Globe} label="Bereich">{ticket.category || '—'}</Fact>}
+      {rated && (
+        <Fact icon={Star} label="Bewertung" tone={rating! >= 4 ? 'text-emerald-600 dark:text-emerald-400' : rating! <= 2 ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}>
+          <span title={ticket.satisfactionFeedback || undefined}>{'★'.repeat(rating!)}{'☆'.repeat(5 - rating!)}</span>
+        </Fact>
+      )}
       <Fact icon={CalendarClock} label="Erstellt">
         <span title={new Date(ticket.createdAt).toLocaleString('de-DE')}>{relativeTime(ticket.createdAt)}</span>
       </Fact>
