@@ -35,7 +35,7 @@ export const TicketDescription = ({
         <div>
           <h2 className="text-sm font-medium text-gray-700 dark:text-dark-500 mb-2">Beschreibung</h2>
           <div className="p-3 bg-gray-50 dark:bg-dark-100 rounded-lg">
-            <MarkdownRenderer content={ticket.description} />
+            <MarkdownRenderer content={ticket.description} className="text-sm leading-relaxed" />
           </div>
         </div>
       )}
@@ -55,7 +55,7 @@ export const TicketDescription = ({
             </h3>
           </div>
           <div className="text-green-900 dark:text-green-100">
-            <MarkdownRenderer content={ticket.solution} />
+            <MarkdownRenderer content={ticket.solution} className="text-sm leading-relaxed" />
           </div>
         </div>
       )}

@@ -38,6 +38,7 @@ import * as m036 from './036-order-recognition-v2';
 import * as m037 from './037-anthropic-current-models';
 import * as m038 from './038-interaction-email-meta';
 import * as m039 from './039-ticket-alert-dedupe';
+import * as m040 from './040-clean-legacy-email-descriptions';
 
 export interface Migration {
   name: string;
@@ -89,4 +90,5 @@ export const MIGRATIONS: Migration[] = [
   { name: '037-anthropic-current-models', run: m037.run },
   { name: '038-interaction-email-meta', run: m038.run },
   { name: '039-ticket-alert-dedupe', run: m039.run },
+  { name: '040-clean-legacy-email-descriptions', run: m040.run },
 ];

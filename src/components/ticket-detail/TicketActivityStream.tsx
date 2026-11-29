@@ -249,7 +249,7 @@ export function TicketActivityStream({ comments, emails, activities, timeEntries
                     </header>
                     {e.email ? <EmailBody email={e.email} /> : (
                       <div className="text-sm text-gray-800 dark:text-dark-500 [overflow-wrap:anywhere]">
-                        <MarkdownRenderer content={e.body || ''} />
+                        <MarkdownRenderer content={e.body || ''} className="text-sm leading-relaxed" />
                       </div>
                     )}
                   </article>
