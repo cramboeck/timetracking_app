@@ -59,6 +59,7 @@ Passwort-Login neben „Mit Microsoft anmelden“ bleibt als Notfallweg (Notfall
 | RamboFlow Notfall-Admin (Passwort-Login + MFA-Wiederherstellungscodes) | App ohne SSO |
 | **Inhalt von `.env.production`** (srv-docker01, `/home/timetracking_app/timetracking_app/.env.production`) | DB-Passwort, JWT_SECRET, Mail, Entra, VAPID … — ohne sie startet die App nach einer Neuinstallation nicht |
 | `/root/docker-compose.yml` + `/root/config.yaml` vom NetBird-Server | NetBird-Neuinstallation |
+| **Off-Site-Backup:** restic-Repository-Passwort (`/etc/ramboflow/restic.pass`) + htpasswd-Passwort für backup-lxc | ohne Repository-Passwort sind die Sicherungen unlesbar |
 | sevDesk-, Infinigate-, NinjaOne-, Anthropic-API-Schlüssel | stehen in der App (Einstellungen), Kopie im Passwort-Manager |
 
 `.env.production` sichern (auf dem Server, Inhalt dann in den Passwort-Manager kopieren):
@@ -73,6 +74,7 @@ sudo cat /home/timetracking_app/timetracking_app/.env.production
 | Datenbank | `scripts/backup-gfs.sh` stündlich (cron, root): 24 stündlich / 7 täglich / 4 wöchentlich / 12 monatlich | `/home/timetracking_app/timetracking_app/backups/{hourly,daily,weekly,monthly}` |
 | Ganzer Server (inkl. Uploads, .env, BookStack) | Hetzner-Server-Backups (täglich, 7 Versionen) | Hetzner Cloud → srv-docker01 → Backups |
 | NetBird-Server | Hetzner-Server-Backups — **einschalten!** | Hetzner Cloud → NetBird-Server → Backups |
+| Off-Site (DB-Dumps, Uploads, Zertifikate, .env) | `scripts/backup-offsite.sh` täglich 02:30, restic verschlüsselt, Nur-Anhängen — Anleitung `docs/setup/OFFSITE-BACKUP.md` | Proxmox zu Hause → LXC `backup-lxc` über NetBird |
 
 Prüfen: `sudo ./scripts/backup-gfs.sh status`
 
@@ -123,5 +125,5 @@ Vor jedem größeren Eingriff: Hetzner-Snapshot.
 - [ ] NetBird-Dashboard: `srv-docker01` → Login expiration aus; Regel „WServer2025 Access“ nicht mehr Quelle „All“
 - [ ] Handy: SSH-App mit eigenem Schlüssel + NetBird-App; danach auf srv-docker01 Passwort-Login per SSH abschalten
 - [ ] Container-Images aktualisieren (`docker compose pull` + `build --pull`)
-- [ ] DB-Backups zusätzlich außer Haus (z. B. Hetzner Storage Box) — bisher nur auf dem Server + im Server-Backup
+- [ ] Off-Site-Backup auf Proxmox zu Hause einrichten (`docs/setup/OFFSITE-BACKUP.md`) — bisher nur auf dem Server + im Server-Backup
 - [ ] Nach dem Urlaub: CrowdSec Phase 2, Conditional Access mit konformen Geräten
