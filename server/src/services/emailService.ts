@@ -592,6 +592,33 @@ class EmailService {
     return this.emailPill(label, color, bg);
   }
 
+  /** Fortschritt für Kunden: Eingegangen → In Bearbeitung → Gelöst (Outlook-sicher als Tabelle) */
+  private emailProgress(status: string): string {
+    const stage = ['resolved', 'closed', 'archived'].includes(status) ? 2 : status === 'open' ? 0 : 1;
+    const done = stage === 2;
+    const labels = ['Eingegangen', status === 'waiting' ? 'Wartet auf Sie' : 'In Bearbeitung', done && status === 'closed' ? 'Abgeschlossen' : 'Gelöst'];
+    const active = done ? '#059669' : EmailService.BRAND;
+    const cells = labels.map((label, i) => {
+      const reached = i <= stage;
+      const current = i === stage;
+      return `
+          <td width="33%" style="padding: 0 ${i < 2 ? '4px' : '0'} 0 ${i > 0 ? '4px' : '0'}; vertical-align: top;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="height: 6px; line-height: 6px; font-size: 6px; border-radius: 3px; background-color: ${reached ? active : '#E5E7EB'};">&nbsp;</td></tr></table>
+            <p style="margin: 6px 0 0 0; font-size: 12px; line-height: 16px; color: ${current ? '#111827' : reached ? '#4B5563' : '#9CA3AF'}; font-weight: ${current ? '700' : '500'};">${i + 1}. ${label}</p>
+          </td>`;
+    }).join('');
+    return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 20px 0;"><tr>${cells}</tr></table>`;
+  }
+
+  /** Farbiger Hinweis-Kasten (z.B. „Wir brauchen Ihre Rückmeldung“) */
+  private emailCallout(text: string, tone: 'info' | 'success' | 'warning'): string {
+    const c = { info: ['#EFF6FF', '#1E40AF', '#BFDBFE'], success: ['#ECFDF5', '#065F46', '#A7F3D0'], warning: ['#FFFBEB', '#92400E', '#FDE68A'] }[tone];
+    return `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 18px 0;">
+        <tr><td style="background-color: ${c[0]}; border: 1px solid ${c[2]}; border-radius: 8px; padding: 12px 16px; font-size: 14px; line-height: 21px; color: ${c[1]};">${text}</td></tr>
+      </table>`;
+  }
+
   /** Hinweiszeile unter dem Inhalt (klein, grau) */
   private emailNote(text: string): string {
     return `<p style="margin: 20px 0 0 0; font-size: 13px; line-height: 20px; color: #6B7280;">${text}</p>`;
@@ -1338,7 +1365,7 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
 
     return await this.sendEmail({
       to,
-      subject: `Ticket #${ticketNumber} Status: ${this.getStatusLabel(newStatus)}`,
+      subject: `${(['resolved', 'closed'].includes(oldStatus) && ['open', 'in_progress'].includes(newStatus)) ? 'Wieder geöffnet' : (({ waiting: 'Rückmeldung benötigt', resolved: 'Gelöst', closed: 'Abgeschlossen', in_progress: 'In Bearbeitung' } as Record<string, string>)[newStatus] || this.getStatusLabel(newStatus))}: Ticket #${ticketNumber} – ${ticketTitle}`,
       html,
       text
     });
@@ -1359,7 +1386,7 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
 
     return await this.sendEmail({
       to,
-      subject: `Ticket #${ticketNumber} erstellt: ${ticketTitle}`,
+      subject: `Ihre Anfrage ist eingegangen: Ticket #${ticketNumber} – ${ticketTitle}`,
       html,
       text
     });
@@ -1617,6 +1644,7 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     const content = `
       ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, `es gibt eine neue Antwort zu Ihrem Ticket.`)}
       ${this.emailTicketCard(ticketNumber, ticketTitle)}
+      ${this.emailProgress('in_progress')}
       ${this.emailMessage(`${escapeHtml(replierName)} schrieb`, replyContent, 4000)}
       ${this.emailHistory(history)}
       ${this.emailNote('Sie können direkt auf diese E-Mail antworten – Ihre Nachricht wird automatisch dem Ticket zugeordnet.')}
@@ -1667,27 +1695,52 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     newStatus: string,
     portalUrl: string
   ): string {
-    const resolved = newStatus === 'resolved' || newStatus === 'closed';
-    const statusPill = (st: string, active: boolean) => active
-      ? this.emailPill(this.getStatusLabel(st), resolved ? '#047857' : '#C2410C', resolved ? '#D1FAE5' : '#FFEDD5')
-      : this.emailPill(this.getStatusLabel(st), '#6B7280', '#F3F4F6');
+    const reopened = ['resolved', 'closed'].includes(oldStatus) && ['open', 'in_progress'].includes(newStatus);
+    const variants: Record<string, { title: string; lead: string; extra: string; cta: string }> = {
+      in_progress: {
+        title: 'Ticket in Bearbeitung',
+        lead: 'wir arbeiten an Ihrem Anliegen und melden uns, sobald es Neuigkeiten gibt.',
+        extra: '',
+        cta: 'Ticket im Portal ansehen',
+      },
+      waiting: {
+        title: 'Rückmeldung benötigt',
+        lead: 'damit wir weitermachen können, benötigen wir noch eine Information von Ihnen.',
+        extra: this.emailCallout('<strong>Bitte antworten Sie einfach auf diese E-Mail</strong> – Ihre Nachricht landet automatisch in Ihrem Ticket.', 'warning'),
+        cta: 'Im Portal antworten',
+      },
+      resolved: {
+        title: 'Ticket gelöst',
+        lead: 'gute Nachrichten: Ihr Anliegen ist gelöst.',
+        extra: this.emailCallout('Ist doch noch etwas offen? <strong>Antworten Sie einfach auf diese E-Mail</strong>, dann öffnen wir das Ticket wieder.', 'success'),
+        cta: 'Ticket im Portal ansehen',
+      },
+      closed: {
+        title: 'Ticket abgeschlossen',
+        lead: 'wir haben Ihr Ticket abgeschlossen. Vielen Dank für Ihr Vertrauen.',
+        extra: this.emailNote('Bei einem neuen Anliegen erstellen Sie gerne ein neues Ticket im Portal oder schreiben an support@ramboeck-it.com.'),
+        cta: 'Zum Kundenportal',
+      },
+      open: {
+        title: reopened ? 'Ticket wieder geöffnet' : 'Status aktualisiert',
+        lead: reopened ? 'wir haben Ihr Ticket wieder geöffnet und kümmern uns weiter darum.' : 'der Status Ihres Tickets hat sich geändert.',
+        extra: '',
+        cta: 'Ticket im Portal ansehen',
+      },
+    };
+    const v = variants[newStatus] || { title: 'Status aktualisiert', lead: 'der Status Ihres Tickets hat sich geändert.', extra: '', cta: 'Ticket im Portal ansehen' };
 
     const content = `
-      ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, resolved
-        ? 'Ihr Ticket wurde als erledigt markiert.'
-        : 'der Status Ihres Tickets hat sich geändert.')}
+      ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, v.lead)}
       ${this.emailTicketCard(ticketNumber, ticketTitle)}
-      ${this.emailDetails([
-        ['Vorher', statusPill(oldStatus, false)],
-        ['Jetzt', statusPill(newStatus, true)],
-      ])}
-      ${resolved ? this.emailNote('Ist noch etwas offen? Antworten Sie einfach auf diese E-Mail, dann öffnen wir das Ticket wieder.') : ''}
+      ${this.emailProgress(newStatus)}
+      ${v.extra}
     `;
 
-    return this.generateEmailWrapper('Status aktualisiert', content, {
-      text: 'Ticket im Portal ansehen',
+    return this.generateEmailWrapper(v.title, content, {
+      text: v.cta,
       url: portalUrl
-    }, { audience: 'customer', preheader: `#${ticketNumber}: ${this.getStatusLabel(newStatus)}` });
+    }, { audience: 'customer', preheader: `#${ticketNumber}: ${v.title}` });
   }
 
   private generateTicketStatusChangeText(
@@ -1727,6 +1780,7 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     const content = `
       ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, 'vielen Dank für Ihre Anfrage. Wir haben Ihr Ticket erhalten und melden uns schnellstmöglich bei Ihnen.')}
       ${this.emailTicketCard(ticketNumber, ticketTitle)}
+      ${this.emailProgress('open')}
       ${ticketDescription ? this.emailMessage('Ihre Anfrage', ticketDescription, 1500) : ''}
       ${this.emailNote(`Bitte geben Sie bei Rückfragen die Ticketnummer <strong>#${escapeHtml(ticketNumber)}</strong> an – oder antworten Sie einfach auf diese E-Mail.`)}
     `;
