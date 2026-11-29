@@ -62,6 +62,8 @@ export type {
   PortalTicket,
   PortalAttachment,
   PortalComment,
+  PortalTicketEvent,
+  PortalTicketMail,
   PortalDevice,
   PortalDeviceAlert,
   PortalInvoice,

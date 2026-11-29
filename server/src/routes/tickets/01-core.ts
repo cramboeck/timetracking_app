@@ -889,6 +889,7 @@ router.put('/:id', authenticateToken, attachOrganization, requireOrgRole('member
         const contactInfo = await query(`
           SELECT t.title, t.ticket_number, t.created_by_contact_id as contact_id, t.customer_id,
                  t.satisfaction_rating,
+                 (SELECT COALESCE(au.display_name, au.username) FROM users au WHERE au.id = t.assigned_to) as assignee_name,
                  COALESCE(creator.email, primary_contact.email) as email,
                  COALESCE(creator.first_name || ' ' || creator.last_name, creator.last_name, primary_contact.first_name || ' ' || primary_contact.last_name, primary_contact.last_name) as name,
                  COALESCE(creator.notify_ticket_status_changed, primary_contact.notify_ticket_status_changed, true) as notify_ticket_status_changed,
@@ -919,6 +920,7 @@ router.put('/:id', authenticateToken, attachOrganization, requireOrgRole('member
             oldStatus: oldValues.status,
             newStatus: status,
             portalUrl: portalTicketUrl,
+            assigneeName: contactData.assignee_name || undefined,
             // Bewertung nur beim Abschluss und nur, wenn noch keine abgegeben wurde
             feedbackUrl: (status === 'resolved' || status === 'closed') && contactData.satisfaction_rating == null
               ? (() => { const tok = createFeedbackToken(id); return tok ? `${PORTAL_URL}/feedback/${tok}` : undefined; })()

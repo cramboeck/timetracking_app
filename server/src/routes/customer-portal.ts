@@ -1,3 +1,5 @@
+import { logTicketActivity } from './tickets/shared';
+import { emailBodyToInteractionText } from '../utils/emailText';
 import { Router, Response } from 'express';
 import crypto from 'crypto';
 import { escapeHtml } from '../utils/escapeHtml';
@@ -430,11 +432,23 @@ router.get('/tickets', authenticateCustomerToken, async (req: CustomerAuthReques
              t.first_response_at,
              (COALESCE(t.sla_response_breached, false) OR COALESCE(t.sla_resolution_breached, false)) as sla_breached,
              c.name as customer_name, p.name as project_name,
-             SPLIT_PART(u.username, '@', 1) as assigned_to_name
+             COALESCE(NULLIF(u.display_name, ''), SPLIT_PART(u.username, '@', 1)) as assigned_to_name,
+             t.satisfaction_rating,
+             lm.created_at as last_message_at, lm.from_customer as last_message_from_customer,
+             lm.author as last_message_author
       FROM tickets t
       JOIN customers c ON t.customer_id = c.id
       LEFT JOIN projects p ON t.project_id = p.id
       LEFT JOIN users u ON t.assigned_to = u.id
+      LEFT JOIN LATERAL (
+        SELECT tc.created_at,
+               (tc.user_id IS NULL) AS from_customer,
+               COALESCE(NULLIF(mu.display_name, ''), SPLIT_PART(mu.username, '@', 1)) AS author
+          FROM ticket_comments tc
+          LEFT JOIN users mu ON mu.id = tc.user_id
+         WHERE tc.ticket_id = t.id AND COALESCE(tc.is_internal, false) = false
+         ORDER BY tc.created_at DESC LIMIT 1
+      ) lm ON true
       WHERE t.customer_id = $1 AND t.user_id = $2
     `;
     const params: any[] = [req.customerId, userId];
@@ -446,6 +460,9 @@ router.get('/tickets', authenticateCustomerToken, async (req: CustomerAuthReques
     } else {
       query += ` AND t.status != 'archived'`;
     }
+
+    // Monitoring-Alarme (NinjaOne) sind interne Arbeitstickets — im Portal ausblenden
+    query += ` AND (t.source IS NULL OR t.source NOT IN ('ninja_alert', 'ninja_webhook'))`;
 
     // can_view_all_tickets durchsetzen: ohne die Berechtigung sieht der
     // Kontakt nur Tickets, die er selbst erstellt hat oder denen er als
@@ -488,6 +505,10 @@ router.get('/tickets', authenticateCustomerToken, async (req: CustomerAuthReques
         projectName: ticket.project_name,
         assignedToName: ticket.assigned_to_name || null,
         slaStatus,
+        satisfactionRating: ticket.satisfaction_rating ?? null,
+        lastMessageAt: ticket.last_message_at ?? null,
+        lastMessageFromCustomer: ticket.last_message_from_customer ?? null,
+        lastMessageAuthor: ticket.last_message_author ?? null,
         createdAt: ticket.created_at,
         updatedAt: ticket.updated_at,
         resolvedAt: ticket.resolved_at,
@@ -540,13 +561,18 @@ router.get('/tickets/:id', authenticateCustomerToken, async (req: CustomerAuthRe
 
     // Get comments (only non-internal comments for customers)
     const commentsResult = await pool.query(
-      `SELECT tc.*,
-        u.username as user_name,
-        COALESCE(cc.first_name || ' ' || cc.last_name, cc.last_name) as contact_name
+      `SELECT tc.id, tc.content, tc.created_at, tc.user_id,
+        COALESCE(NULLIF(u.display_name, ''), SPLIT_PART(u.username, '@', 1)) as user_name,
+        COALESCE(
+          NULLIF(TRIM(CONCAT(cc.first_name, ' ', cc.last_name)), ''),
+          cpu.name, cpu2.name
+        ) as contact_name
        FROM ticket_comments tc
        LEFT JOIN users u ON tc.user_id = u.id
-       LEFT JOIN customer_contacts cc ON tc.customer_contact_id = cc.id
-       WHERE tc.ticket_id = $1 AND tc.is_internal = FALSE
+       LEFT JOIN customer_contacts cc ON cc.id::text = tc.customer_contact_id::text
+       LEFT JOIN customer_portal_users cpu ON cpu.id::text = tc.customer_contact_id::text
+       LEFT JOIN customer_portal_users cpu2 ON cpu2.id::text = tc.portal_user_id::text
+       WHERE tc.ticket_id = $1 AND COALESCE(tc.is_internal, FALSE) = FALSE
        ORDER BY tc.created_at ASC`,
       [id]
     );
@@ -554,10 +580,42 @@ router.get('/tickets/:id', authenticateCustomerToken, async (req: CustomerAuthRe
     const comments = commentsResult.rows.map(comment => ({
       id: comment.id,
       content: comment.content,
-      authorName: comment.user_name || comment.contact_name || 'System',
-      isFromCustomer: !!comment.customer_contact_id,
+      // Kunden-Nachricht = kein Mitarbeiter als Autor (Kontakt- ODER Portal-Benutzer-ID)
+      authorName: comment.user_name || comment.contact_name || (comment.user_id ? 'Support' : 'Sie'),
+      isFromCustomer: !comment.user_id,
       createdAt: comment.created_at,
     }));
+
+    // Verlauf: Statuswechsel (ohne interne Akteure) + Mails, die der KUNDE selbst geschickt hat.
+    // Andere angehängte Mails (z.B. von Lieferanten) bleiben bewusst intern.
+    const events = await pool.query(
+      `SELECT ta.id, ta.action_type, ta.old_value, ta.new_value, ta.created_at
+         FROM ticket_activities ta
+        WHERE ta.ticket_id = $1 AND ta.action_type IN ('status_changed', 'assigned')
+        ORDER BY ta.created_at ASC`,
+      [id]
+    ).catch(() => ({ rows: [] as Array<Record<string, unknown>> }));
+    const customerMails = await pool.query(
+      `SELECT te.id, te.subject, te.body_text, te.body_html, te.from_name, te.from_email,
+              COALESCE(te.received_at, te.created_at) AS at
+         FROM ticket_emails te
+        WHERE te.ticket_id = $1 AND COALESCE(te.direction, 'inbound') = 'inbound'
+          AND (
+            LOWER(te.from_email) = LOWER(COALESCE($2, ''))
+            OR LOWER(te.from_email) IN (
+              SELECT LOWER(email) FROM customer_contacts WHERE customer_id = $3 AND email IS NOT NULL
+              UNION SELECT LOWER(email) FROM customer_portal_users WHERE customer_id = $3 AND email IS NOT NULL
+            )
+          )
+        ORDER BY at ASC`,
+      [id, ticket.email_from || null, req.customerId]
+    ).catch(() => ({ rows: [] as Array<Record<string, unknown>> }));
+    const assignee = ticket.assigned_to
+      ? await pool.query(
+          `SELECT COALESCE(NULLIF(display_name, ''), SPLIT_PART(username, '@', 1)) AS name FROM users WHERE id = $1`,
+          [ticket.assigned_to]
+        ).catch(() => ({ rows: [] as Array<Record<string, unknown>> }))
+      : { rows: [] as Array<Record<string, unknown>> };
 
     res.json({
       id: ticket.id,
@@ -572,7 +630,27 @@ router.get('/tickets/:id', authenticateCustomerToken, async (req: CustomerAuthRe
       updatedAt: ticket.updated_at,
       resolvedAt: ticket.resolved_at,
       closedAt: ticket.closed_at,
+      assignedToName: (assignee.rows[0]?.name as string) || null,
+      source: ticket.source ?? null,
+      satisfactionRating: ticket.satisfaction_rating ?? null,
+      satisfactionFeedback: ticket.satisfaction_feedback ?? null,
       comments,
+      events: events.rows.map(e => ({
+        id: String(e.id),
+        type: String(e.action_type),
+        oldValue: e.action_type === 'status_changed' ? (e.old_value ?? null) : null,
+        newValue: e.action_type === 'status_changed' ? (e.new_value ?? null) : null,
+        createdAt: e.created_at,
+      })),
+      emails: customerMails.rows.map(m => ({
+        id: String(m.id),
+        subject: m.subject ?? null,
+        fromName: m.from_name ?? null,
+        body: m.body_text
+          ? String(m.body_text)
+          : m.body_html ? emailBodyToInteractionText(String(m.body_html), 'html') : '',
+        createdAt: m.at,
+      })),
     });
   } catch (error) {
     logger.error('Get customer ticket error:', error);
@@ -759,13 +837,14 @@ router.post('/tickets/:id/comments', authenticateCustomerToken, async (req: Cust
 
     // Verify ticket belongs to this customer
     const ticketResult = await pool.query(
-      'SELECT id FROM tickets WHERE id = $1 AND customer_id = $2 AND user_id = $3',
+      'SELECT id, status, assigned_to FROM tickets WHERE id = $1 AND customer_id = $2 AND user_id = $3',
       [id, req.customerId, userId]
     );
 
     if (ticketResult.rows.length === 0) {
       return res.status(404).json({ error: 'Ticket not found' });
     }
+    const currentStatus = String(ticketResult.rows[0].status);
 
     // Create comment
     const commentId = crypto.randomUUID();
@@ -775,14 +854,24 @@ router.post('/tickets/:id/comments', authenticateCustomerToken, async (req: Cust
       [commentId, id, req.contactId, content]
     );
 
-    // Update ticket updated_at
-    await pool.query('UPDATE tickets SET updated_at = NOW() WHERE id = $1', [id]);
+    // Antwort des Kunden: „Wartet auf Rückmeldung“ bzw. „Gelöst“ geht zurück an das Team
+    if (currentStatus === 'waiting' || currentStatus === 'resolved') {
+      const next = ticketResult.rows[0].assigned_to ? 'in_progress' : 'open';
+      await pool.query('UPDATE tickets SET status = $1, updated_at = NOW() WHERE id = $2', [next, id]);
+      await logTicketActivity(String(id), null, null, 'status_changed', currentStatus, next, { reason: 'customer_reply' });
+    } else {
+      await pool.query('UPDATE tickets SET updated_at = NOW() WHERE id = $1', [id]);
+    }
 
     // Get created comment with contact name and ticket info for notification
+    // (Login-ID kann ein Kontakt ODER ein Portal-Benutzer sein → beide auflösen)
     const commentResult = await pool.query(
-      `SELECT tc.*, COALESCE(cc.first_name || ' ' || cc.last_name, cc.last_name) as contact_name, t.ticket_number, t.title as ticket_title, t.user_id as ticket_owner_id
+      `SELECT tc.id, tc.content, tc.created_at,
+              COALESCE(NULLIF(TRIM(CONCAT(cc.first_name, ' ', cc.last_name)), ''), cpu.name, 'Kunde') as contact_name,
+              t.ticket_number, t.title as ticket_title, t.user_id as ticket_owner_id
        FROM ticket_comments tc
-       JOIN customer_contacts cc ON tc.customer_contact_id = cc.id
+       LEFT JOIN customer_contacts cc ON cc.id::text = tc.customer_contact_id::text
+       LEFT JOIN customer_portal_users cpu ON cpu.id::text = tc.customer_contact_id::text
        JOIN tickets t ON tc.ticket_id = t.id
        WHERE tc.id = $1`,
       [commentId]

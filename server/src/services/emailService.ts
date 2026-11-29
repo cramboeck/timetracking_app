@@ -632,6 +632,21 @@ class EmailService {
       </table>`;
   }
 
+  /** „Ihr Ansprechpartner: …“ mit Initialen-Kreis (Outlook-sicher) */
+  private emailContactPerson(name: string): string {
+    const initials = name.trim().split(/\s+/).map(p => p[0] || '').slice(0, 2).join('').toUpperCase();
+    return `
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 18px 0;">
+        <tr>
+          <td width="36" height="36" align="center" valign="middle" style="width: 36px; height: 36px; border-radius: 18px; background-color: #FFEDD5; color: #C2410C; font-size: 13px; font-weight: 700;">${escapeHtml(initials)}</td>
+          <td style="padding-left: 10px;">
+            <p style="margin: 0; font-size: 12px; color: #6B7280;">Ihr Ansprechpartner</p>
+            <p style="margin: 0; font-size: 14px; font-weight: 600; color: #111827;">${escapeHtml(name)}</p>
+          </td>
+        </tr>
+      </table>`;
+  }
+
   /** Farbiger Hinweis-Kasten (z.B. „Wir brauchen Ihre Rückmeldung“) */
   private emailCallout(text: string, tone: 'info' | 'success' | 'warning'): string {
     const c = { info: ['#EFF6FF', '#1E40AF', '#BFDBFE'], success: ['#ECFDF5', '#065F46', '#A7F3D0'], warning: ['#FFFBEB', '#92400E', '#FDE68A'] }[tone];
@@ -1381,10 +1396,12 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     portalUrl: string;
     /** Link zur Bewertungsseite (ohne ?r=) — nur bei Abschluss */
     feedbackUrl?: string;
+    /** Zuständiger Techniker — erscheint als „Ihr Ansprechpartner“ */
+    assigneeName?: string;
   }): Promise<boolean> {
-    const { to, customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl, feedbackUrl } = data;
+    const { to, customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl, feedbackUrl, assigneeName } = data;
 
-    const html = this.generateTicketStatusChangeHTML(customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl, feedbackUrl);
+    const html = this.generateTicketStatusChangeHTML(customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl, feedbackUrl, assigneeName);
     const text = this.generateTicketStatusChangeText(customerName, ticketNumber, ticketTitle, oldStatus, newStatus, portalUrl);
 
     return await this.sendEmail({
@@ -1719,6 +1736,7 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     newStatus: string,
     portalUrl: string,
     feedbackUrl?: string,
+    assigneeName?: string,
   ): string {
     const reopened = ['resolved', 'closed'].includes(oldStatus) && ['open', 'in_progress'].includes(newStatus);
     const variants: Record<string, { title: string; lead: string; extra: string; cta: string }> = {
@@ -1759,6 +1777,7 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
       ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, v.lead)}
       ${this.emailTicketCard(ticketNumber, ticketTitle)}
       ${this.emailProgress(newStatus)}
+      ${assigneeName && newStatus !== 'closed' ? this.emailContactPerson(assigneeName) : ''}
       ${v.extra}
       ${feedbackUrl ? this.emailRating(feedbackUrl) : ''}
     `;

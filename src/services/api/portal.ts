@@ -152,8 +152,32 @@ export interface PortalTicket {
   resolvedAt?: string;
   closedAt?: string;
   comments?: PortalComment[];
-  satisfactionRating?: number;
-  satisfactionFeedback?: string;
+  satisfactionRating?: number | null;
+  satisfactionFeedback?: string | null;
+  /** Liste: letzte sichtbare Nachricht */
+  lastMessageAt?: string | null;
+  lastMessageFromCustomer?: boolean | null;
+  lastMessageAuthor?: string | null;
+  source?: string | null;
+  /** Detail: Statuswechsel/Zuweisung + eigene Mails des Kunden */
+  events?: PortalTicketEvent[];
+  emails?: PortalTicketMail[];
+}
+
+export interface PortalTicketEvent {
+  id: string;
+  type: 'status_changed' | 'assigned' | string;
+  oldValue: string | null;
+  newValue: string | null;
+  createdAt: string;
+}
+
+export interface PortalTicketMail {
+  id: string;
+  subject: string | null;
+  fromName: string | null;
+  body: string;
+  createdAt: string;
 }
 
 export interface PortalAttachment {
