@@ -35,6 +35,19 @@ interface NotificationData {
 
 type EmailProvider = 'smtp' | 'graph' | 'auto';
 
+/** Vorname für die persönliche Anrede („Christoph Ramböck“ → „Christoph“) */
+function firstName(name: string): string {
+  const n = (name || '').trim();
+  return n.includes('@') ? n : (n.split(/\s+/)[0] || n);
+}
+
+export interface TicketMailHistoryItem {
+  author: string;
+  at: string;          // ISO-Zeitpunkt
+  text: string;
+  fromCustomer: boolean;
+}
+
 class EmailService {
   private transporter: Transporter | null = null;
   private testMode: boolean;
@@ -483,83 +496,173 @@ class EmailService {
   }
 
   // ===========================================
-  // Base Email Template
+  // Base Email Template (Outlook-sicher: nur Tabellen, Inline-Styles,
+  // Button mit VML-Fallback für Outlook Desktop)
   // ===========================================
-  private generateEmailWrapper(title: string, content: string, ctaButton?: { text: string; url: string }): string {
-    const ctaHtml = ctaButton ? `
-      <div style="text-align: center; margin: 30px 0;">
-        <a href="${ctaButton.url}" style="display: inline-block; background-color: #F27024; color: #ffffff; text-decoration: none; padding: 14px 32px; border-radius: 6px; font-weight: 600; font-size: 15px;">
-          ${ctaButton.text}
-        </a>
-      </div>
-    ` : '';
+  private static readonly BRAND = '#F27024';
+  private static readonly FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
 
+  /** Button, der auch in Outlook Desktop als Fläche erscheint (VML) */
+  private emailButton(text: string, url: string): string {
+    const safeUrl = escapeHtml(url);
+    const label = escapeHtml(text);
     return `
-      <!DOCTYPE html>
-      <html lang="de">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1.0">
-          <title>${title}</title>
-        </head>
-        <body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background-color: #f3f4f6; -webkit-font-smoothing: antialiased;">
-          <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f3f4f6; padding: 40px 20px;">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 28px 0 4px 0;">
+        <tr>
+          <td>
+            <!--[if mso]>
+            <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${safeUrl}" style="height:44px;v-text-anchor:middle;width:240px;" arcsize="14%" stroke="f" fillcolor="${EmailService.BRAND}">
+              <w:anchorlock/>
+              <center style="color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;">${label}</center>
+            </v:roundrect>
+            <![endif]-->
+            <!--[if !mso]><!-- -->
+            <a href="${safeUrl}" style="display: inline-block; background-color: ${EmailService.BRAND}; color: #ffffff; text-decoration: none; padding: 12px 26px; border-radius: 6px; font-family: ${EmailService.FONT}; font-size: 15px; font-weight: 600; line-height: 20px; mso-hide: all;">${label}</a>
+            <!--<![endif]-->
+          </td>
+        </tr>
+      </table>`;
+  }
+
+  /** Begrüßung + Einleitung */
+  private emailIntro(greeting: string, lead: string): string {
+    return `
+      <p style="margin: 0 0 6px 0; font-size: 17px; font-weight: 600; color: #111827;">${greeting}</p>
+      <p style="margin: 0 0 22px 0; font-size: 15px; line-height: 24px; color: #374151;">${lead}</p>`;
+  }
+
+  /** Ticket-Karte: Nummer + Betreff, optional Zusatzzeile */
+  private emailTicketCard(ticketNumber: string, title: string, meta?: string): string {
+    return `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 18px 0;">
+        <tr>
+          <td style="border-left: 3px solid ${EmailService.BRAND}; background-color: #F9FAFB; padding: 12px 16px;">
+            <p style="margin: 0 0 2px 0; font-size: 12px; letter-spacing: 0.4px; color: #6B7280; font-family: Consolas, Menlo, monospace;">#${escapeHtml(ticketNumber)}${meta ? ` &nbsp;·&nbsp; ${meta}` : ''}</p>
+            <p style="margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; color: #111827;">${escapeHtml(title)}</p>
+          </td>
+        </tr>
+      </table>`;
+  }
+
+  /** Zweispaltige Eckdaten (Label | Wert), Werte sind bereits HTML */
+  private emailDetails(rows: Array<[string, string]>): string {
+    const body = rows.map(([label, value], i) => `
+        <tr>
+          <td style="padding: 9px 0; ${i > 0 ? 'border-top: 1px solid #F3F4F6;' : ''} width: 120px; font-size: 13px; color: #6B7280; vertical-align: top;">${label}</td>
+          <td style="padding: 9px 0; ${i > 0 ? 'border-top: 1px solid #F3F4F6;' : ''} font-size: 14px; color: #111827; vertical-align: top;">${value}</td>
+        </tr>`).join('');
+    return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 18px 0;">${body}</table>`;
+  }
+
+  /** Textblock (Nachricht/Beschreibung) mit Kopfzeile; Text wird escaped, Zeilen bleiben */
+  private emailMessage(heading: string, text: string, maxLen = 1500): string {
+    // Markdown aus Kommentaren lesbar machen: Bilder → Hinweis, Links → Text (URL), Hervorhebungen weg
+    const plain = text
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '[Bild – im Portal ansehen]')
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '$1 ($2)')
+      .replace(/(\*\*|__)(.+?)\1/g, '$2')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/^>\s?/gm, '');
+    const cut = plain.length > maxLen ? `${plain.slice(0, maxLen).trimEnd()} …` : plain;
+    const html = escapeHtml(cut.trim()).replace(/\r?\n/g, '<br>');
+    return `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 8px 0;">
+        <tr>
+          <td style="border: 1px solid #E5E7EB; border-radius: 8px; padding: 16px 18px;">
+            <p style="margin: 0 0 8px 0; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #6B7280;">${heading}</p>
+            <p style="margin: 0; font-size: 15px; line-height: 23px; color: #1F2937;">${html}</p>
+          </td>
+        </tr>
+      </table>`;
+  }
+
+  /** Farbige Plakette (Priorität/Status) */
+  private emailPill(label: string, color: string, bg: string): string {
+    return `<span style="display: inline-block; padding: 2px 10px; border-radius: 10px; background-color: ${bg}; color: ${color}; font-size: 12px; font-weight: 600;">${escapeHtml(label)}</span>`;
+  }
+
+  private priorityPill(priority: string): string {
+    const map: Record<string, [string, string, string]> = {
+      low: ['Niedrig', '#4B5563', '#F3F4F6'],
+      normal: ['Normal', '#1D4ED8', '#EFF6FF'],
+      high: ['Hoch', '#B45309', '#FEF3C7'],
+      critical: ['Kritisch', '#B91C1C', '#FEE2E2'],
+    };
+    const [label, color, bg] = map[priority] || [priority, '#4B5563', '#F3F4F6'];
+    return this.emailPill(label, color, bg);
+  }
+
+  /** Hinweiszeile unter dem Inhalt (klein, grau) */
+  private emailNote(text: string): string {
+    return `<p style="margin: 20px 0 0 0; font-size: 13px; line-height: 20px; color: #6B7280;">${text}</p>`;
+  }
+
+  private generateEmailWrapper(
+    title: string,
+    content: string,
+    ctaButton?: { text: string; url: string },
+    options: { preheader?: string; audience?: 'customer' | 'team'; label?: string } = {},
+  ): string {
+    const logoUrl = `${(process.env.FRONTEND_URL || 'https://app.ramboeck.it').replace(/\/$/, '')}/logo-ramboeckit.png`;
+    const audience = options.audience || 'team';
+    const preheader = escapeHtml(options.preheader || title);
+    const cta = ctaButton ? this.emailButton(ctaButton.text, ctaButton.url) : '';
+    const footerLine = audience === 'customer'
+      ? `Fragen? Antworten Sie einfach auf diese E-Mail oder schreiben Sie an <a href="mailto:support@ramboeck-it.com" style="color: ${EmailService.BRAND}; text-decoration: none;">support@ramboeck-it.com</a>.`
+      : 'Automatische Benachrichtigung aus RamboFlow.';
+
+    return `<!DOCTYPE html>
+<html lang="de" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="x-apple-disable-message-reformatting">
+    <meta name="color-scheme" content="light">
+    <title>${escapeHtml(title)}</title>
+    <!--[if mso]><style>table,td,p,a,span{font-family:Arial,sans-serif !important;}</style><![endif]-->
+  </head>
+  <body style="margin: 0; padding: 0; background-color: #F3F4F6; -webkit-font-smoothing: antialiased;">
+    <div style="display: none; max-height: 0; overflow: hidden; mso-hide: all; font-size: 1px; line-height: 1px; color: #F3F4F6;">${preheader}&#8203;&nbsp;&#8203;&nbsp;&#8203;&nbsp;</div>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F3F4F6;">
+      <tr>
+        <td align="center" style="padding: 28px 12px;">
+          <!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: 600px; background-color: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; font-family: ${EmailService.FONT};">
+            <tr><td style="height: 4px; line-height: 4px; font-size: 4px; background-color: ${EmailService.BRAND}; border-radius: 10px 10px 0 0;">&nbsp;</td></tr>
             <tr>
-              <td align="center">
-                <table width="600" cellpadding="0" cellspacing="0" style="background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
-                  <!-- Header -->
+              <td style="padding: 22px 32px 18px 32px; border-bottom: 1px solid #F3F4F6;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                   <tr>
-                    <td style="background-color: #F27024; padding: 32px 40px;">
-                      <h1 style="color: #ffffff; margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.5px;">RamboFlow</h1>
+                    <td style="font-size: 18px; font-weight: 700; color: #111827; letter-spacing: -0.2px;">
+                      <img src="${escapeHtml(logoUrl)}" width="170" height="27" alt="ramboeck.IT" style="display: block; width: 170px; height: auto; max-width: 170px; border: 0; outline: none; font-size: 18px; font-weight: 700; color: #111827;">
                     </td>
-                  </tr>
-
-                  <!-- Content -->
-                  <tr>
-                    <td style="padding: 40px;">
-                      ${content}
-                      ${ctaHtml}
-                    </td>
-                  </tr>
-
-                  <!-- Footer -->
-                  <tr>
-                    <td style="background-color: #f9fafb; padding: 24px 40px; border-top: 1px solid #e5e7eb;">
-                      <table width="100%" cellpadding="0" cellspacing="0">
-                        <tr>
-                          <td>
-                            <p style="color: #6b7280; font-size: 13px; margin: 0 0 8px 0; line-height: 1.5;">
-                              <strong>ramboeck.IT</strong><br>
-                              IT-Dienstleistungen & Consulting
-                            </p>
-                            <p style="color: #9ca3af; font-size: 12px; margin: 0;">
-                              Diese E-Mail wurde automatisch von RamboFlow generiert.<br>
-                              Bei Fragen wenden Sie sich an <a href="mailto:support@ramboeck-it.com" style="color: #F27024; text-decoration: none;">support@ramboeck-it.com</a>
-                            </p>
-                          </td>
-                        </tr>
-                      </table>
-                    </td>
-                  </tr>
-                </table>
-
-                <!-- Legal Footer -->
-                <table width="600" cellpadding="0" cellspacing="0">
-                  <tr>
-                    <td style="padding: 20px 0; text-align: center;">
-                      <p style="color: #9ca3af; font-size: 11px; margin: 0;">
-                        © ${new Date().getFullYear()} ramboeck.IT - Alle Rechte vorbehalten
-                      </p>
-                    </td>
+                    <td align="right" style="font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #6B7280; padding-left: 12px;">${escapeHtml(options.label || 'Support')}</td>
                   </tr>
                 </table>
               </td>
             </tr>
+            <tr>
+              <td style="padding: 28px 32px 32px 32px; font-family: ${EmailService.FONT};">
+                ${content}
+                ${cta}
+              </td>
+            </tr>
+            <tr>
+              <td style="padding: 18px 32px 22px 32px; background-color: #F9FAFB; border-top: 1px solid #E5E7EB; border-radius: 0 0 10px 10px;">
+                <p style="margin: 0 0 4px 0; font-size: 13px; line-height: 20px; color: #374151;"><strong>ramboeck.IT</strong> &nbsp;·&nbsp; IT-Dienstleistungen &amp; Consulting</p>
+                <p style="margin: 0; font-size: 12px; line-height: 18px; color: #6B7280;">${footerLine}</p>
+              </td>
+            </tr>
           </table>
-        </body>
-      </html>
-    `;
+          <!--[if mso]></td></tr></table><![endif]-->
+          <p style="margin: 14px 0 0 0; font-size: 11px; color: #9CA3AF; font-family: ${EmailService.FONT};">© ${new Date().getFullYear()} ramboeck.IT</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
   }
+
 
   // HTML Email Templates
   private generateWelcomeEmailHTML(data: NotificationData): string {
@@ -620,7 +723,7 @@ Jetzt einloggen: ${process.env.FRONTEND_URL || 'http://localhost:5173'}
 Bei Fragen sind wir jederzeit für Sie da. Wir wünschen Ihnen viel Erfolg!
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -660,7 +763,7 @@ Kurze Erinnerung: Prüfen Sie jetzt Ihre erfassten Zeiten und erstellen Sie bei 
 Zeiten prüfen: ${process.env.FRONTEND_URL || 'http://localhost:5173'}/dashboard
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -698,7 +801,7 @@ Tipp: Regelmäßiges Erfassen spart Zeit bei der Monatsabrechnung und sorgt für
 Zeiten eintragen: ${process.env.FRONTEND_URL || 'http://localhost:5173'}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -739,7 +842,7 @@ Warum Beschreibungen wichtig sind: Sie helfen Ihnen und Ihren Kunden nachzuvollz
 Einträge bearbeiten: ${process.env.FRONTEND_URL || 'http://localhost:5173'}/list
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -805,7 +908,7 @@ ${data.entries.length > 10 ? `\n... und ${data.entries.length - 10} weitere Eint
 Zum Dashboard: ${process.env.FRONTEND_URL || 'http://localhost:5173'}/dashboard
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -974,7 +1077,7 @@ Der Link ist gültig bis: ${expiresAt.toLocaleDateString('de-DE')}
 Prüfen und freigeben: ${approvalUrl}
 
 ---
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -1100,7 +1203,7 @@ Report prüfen und freigeben:
 ${approvalUrl}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -1188,7 +1291,7 @@ ${status === 'approved'
   : 'Bitte überarbeiten Sie den Report entsprechend dem Feedback.'}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -1204,10 +1307,11 @@ RamboFlow von ramboeck.IT
     replyContent: string;
     replierName: string;
     portalUrl: string;
+    history?: TicketMailHistoryItem[];
   }): Promise<boolean> {
-    const { to, customerName, ticketNumber, ticketTitle, replyContent, replierName, portalUrl } = data;
+    const { to, customerName, ticketNumber, ticketTitle, replyContent, replierName, portalUrl, history = [] } = data;
 
-    const html = this.generateTicketReplyHTML(customerName, ticketNumber, ticketTitle, replyContent, replierName, portalUrl);
+    const html = this.generateTicketReplyHTML(customerName, ticketNumber, ticketTitle, replyContent, replierName, portalUrl, history);
     const text = this.generateTicketReplyText(customerName, ticketNumber, ticketTitle, replyContent, replierName, portalUrl);
 
     return await this.sendEmail({
@@ -1287,53 +1391,22 @@ RamboFlow von ramboeck.IT
       critical: '#ef4444',
     };
     const priorityLabel = priorityLabels[priority] || priority;
-    const priorityColor = priorityColors[priority] || '#F27024';
 
     const content = `
-      <p style="color: #4b5563; font-size: 16px; line-height: 1.7; margin: 0 0 24px 0;">
-        Ein neuer Support-Fall wurde von einem Kunden eingereicht.
-      </p>
-
-      <div style="background-color: #FEF7F4; border-radius: 8px; padding: 24px; margin: 24px 0;">
-        <table style="width: 100%; border-collapse: collapse;">
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px; width: 120px;">Ticket:</td>
-            <td style="padding: 8px 0; color: #1f2937; font-weight: 600; font-size: 14px;">#${ticketNumber}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Kunde:</td>
-            <td style="padding: 8px 0; color: #1f2937; font-weight: 600; font-size: 14px;">${customerName}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Erstellt von:</td>
-            <td style="padding: 8px 0; color: #1f2937; font-size: 14px;">${contactName}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Priorität:</td>
-            <td style="padding: 8px 0;">
-              <span style="display: inline-block; padding: 4px 12px; background-color: ${priorityColor}20; color: ${priorityColor}; border-radius: 4px; font-size: 13px; font-weight: 600;">
-                ${priorityLabel}
-              </span>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px; vertical-align: top;">Betreff:</td>
-            <td style="padding: 8px 0; color: #1f2937; font-weight: 600; font-size: 14px;">${escapeHtml(ticketTitle)}</td>
-          </tr>
-        </table>
-        ${ticketDescription ? `
-          <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb;">
-            <p style="color: #6b7280; font-size: 13px; margin: 0 0 8px 0;">Beschreibung:</p>
-            <p style="color: #4b5563; font-size: 14px; margin: 0; line-height: 1.6; white-space: pre-wrap;">${escapeHtml(ticketDescription.substring(0, 500))}${ticketDescription.length > 500 ? '...' : ''}</p>
-          </div>
-        ` : ''}
-      </div>
+      ${this.emailIntro('Neues Ticket von ' + escapeHtml(customerName), `${escapeHtml(contactName)} hat über das Kundenportal einen neuen Support-Fall eröffnet.`)}
+      ${this.emailTicketCard(ticketNumber, ticketTitle)}
+      ${this.emailDetails([
+        ['Kunde', `<strong>${escapeHtml(customerName)}</strong>`],
+        ['Erstellt von', escapeHtml(contactName)],
+        ['Priorität', this.priorityPill(priority)],
+      ])}
+      ${ticketDescription ? this.emailMessage('Beschreibung', ticketDescription, 1500) : ''}
     `;
 
     const html = this.generateEmailWrapper('Neues Support-Ticket', content, {
       text: 'Ticket bearbeiten',
       url: adminUrl
-    });
+    }, { preheader: `#${ticketNumber} · ${customerName}: ${ticketTitle}`, label: 'Ticketsystem' });
 
     const text = `
 Neues Support-Ticket
@@ -1350,7 +1423,7 @@ ${ticketDescription ? `\nBeschreibung:\n${ticketDescription.substring(0, 500)}${
 Ticket bearbeiten: ${adminUrl}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
 
     return await this.sendEmail({
@@ -1394,57 +1467,28 @@ RamboFlow von ramboeck.IT
       critical: '#ef4444',
     };
     const priorityLabel = priorityLabels[priority] || priority;
-    const priorityColor = priorityColors[priority] || '#F27024';
 
     const content = `
-      <h2 style="color: #1f2937; margin: 0 0 20px 0; font-size: 22px;">Hallo ${assigneeName},</h2>
-      <p style="color: #4b5563; font-size: 16px; line-height: 1.7; margin: 0 0 24px 0;">
-        <strong>${assignedByName}</strong> hat Ihnen ein Ticket zugewiesen.
-      </p>
-
-      <div style="background-color: #FEF7F4; border-radius: 8px; padding: 24px; margin: 24px 0;">
-        <table style="width: 100%; border-collapse: collapse;">
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px; width: 120px;">Ticket:</td>
-            <td style="padding: 8px 0; color: #1f2937; font-weight: 600; font-size: 14px;">#${ticketNumber}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Kunde:</td>
-            <td style="padding: 8px 0; color: #1f2937; font-weight: 600; font-size: 14px;">${customerName}</td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Priorität:</td>
-            <td style="padding: 8px 0;">
-              <span style="display: inline-block; padding: 4px 12px; background-color: ${priorityColor}20; color: ${priorityColor}; border-radius: 4px; font-size: 13px; font-weight: 600;">
-                ${priorityLabel}
-              </span>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding: 8px 0; color: #6b7280; font-size: 14px; vertical-align: top;">Betreff:</td>
-            <td style="padding: 8px 0; color: #1f2937; font-weight: 600; font-size: 14px;">${escapeHtml(ticketTitle)}</td>
-          </tr>
-        </table>
-        ${ticketDescription ? `
-          <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb;">
-            <p style="color: #6b7280; font-size: 13px; margin: 0 0 8px 0;">Beschreibung:</p>
-            <p style="color: #4b5563; font-size: 14px; margin: 0; line-height: 1.6; white-space: pre-wrap;">${escapeHtml(ticketDescription.substring(0, 500))}${ticketDescription.length > 500 ? '...' : ''}</p>
-          </div>
-        ` : ''}
-      </div>
+      ${this.emailIntro(`Hallo ${escapeHtml(firstName(assigneeName))},`, `<strong>${escapeHtml(assignedByName)}</strong> hat dir ein Ticket zugewiesen.`)}
+      ${this.emailTicketCard(ticketNumber, ticketTitle)}
+      ${this.emailDetails([
+        ['Kunde', `<strong>${escapeHtml(customerName)}</strong>`],
+        ['Priorität', this.priorityPill(priority)],
+      ])}
+      ${ticketDescription ? this.emailMessage('Beschreibung', ticketDescription, 1500) : ''}
     `;
 
     const html = this.generateEmailWrapper('Ticket zugewiesen', content, {
       text: 'Ticket öffnen',
       url: ticketUrl
-    });
+    }, { preheader: `${assignedByName} hat dir #${ticketNumber} zugewiesen: ${ticketTitle}`, label: 'Ticketsystem' });
 
     const text = `
 Ticket zugewiesen
 
-Hallo ${assigneeName},
+Hallo ${firstName(assigneeName)},
 
-${assignedByName} hat Ihnen ein Ticket zugewiesen.
+${assignedByName} hat dir ein Ticket zugewiesen.
 
 Ticket: #${ticketNumber}
 Kunde: ${customerName}
@@ -1455,7 +1499,7 @@ ${ticketDescription ? `\nBeschreibung:\n${ticketDescription.substring(0, 500)}${
 Ticket öffnen: ${ticketUrl}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
 
     return await this.sendEmail({
@@ -1483,49 +1527,26 @@ RamboFlow von ramboeck.IT
     const { to, assigneeName, commenterName, ticketNumber, ticketTitle, commentContent, customerName, isFromCustomer, ticketUrl } = data;
 
     const sourceLabel = isFromCustomer ? 'Kundenkommentar' : 'Interner Kommentar';
-    const sourceColor = isFromCustomer ? '#F27024' : '#6366f1';
 
     const content = `
-      <h2 style="color: #1f2937; margin: 0 0 20px 0; font-size: 22px;">Hallo ${assigneeName},</h2>
-      <p style="color: #4b5563; font-size: 16px; line-height: 1.7; margin: 0 0 24px 0;">
-        Es gibt einen neuen Kommentar zu Ihrem zugewiesenen Ticket.
-      </p>
-
-      <div style="background-color: #FEF7F4; border-left: 4px solid #F27024; padding: 16px; margin: 24px 0; border-radius: 0 8px 8px 0;">
-        <p style="color: #6b7280; font-size: 13px; margin: 0 0 4px 0;">
-          <strong>Ticket #${ticketNumber}</strong> • ${customerName}
-        </p>
-        <p style="color: #1f2937; font-size: 16px; font-weight: 600; margin: 0;">
-          ${escapeHtml(ticketTitle)}
-        </p>
-      </div>
-
-      <div style="background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 20px; margin: 24px 0;">
-        <div style="display: flex; align-items: center; margin-bottom: 12px;">
-          <span style="display: inline-block; padding: 4px 10px; background-color: ${sourceColor}20; color: ${sourceColor}; border-radius: 4px; font-size: 12px; font-weight: 600; margin-right: 8px;">
-            ${sourceLabel}
-          </span>
-          <span style="color: #F27024; font-size: 14px; font-weight: 600;">
-            ${escapeHtml(commenterName)}
-          </span>
-        </div>
-        <p style="color: #1f2937; font-size: 15px; line-height: 1.7; margin: 0; white-space: pre-wrap;">
-${escapeHtml(commentContent.substring(0, 1000))}${commentContent.length > 1000 ? '...' : ''}
-        </p>
-      </div>
+      ${this.emailIntro(`Hallo ${escapeHtml(firstName(assigneeName))},`, isFromCustomer
+        ? `<strong>${escapeHtml(commenterName)}</strong> hat auf dein Ticket geantwortet.`
+        : `<strong>${escapeHtml(commenterName)}</strong> hat eine interne Notiz zu deinem Ticket geschrieben.`)}
+      ${this.emailTicketCard(ticketNumber, ticketTitle, escapeHtml(customerName))}
+      ${this.emailMessage(`${sourceLabel} · ${escapeHtml(commenterName)}`, commentContent, 3000)}
     `;
 
-    const html = this.generateEmailWrapper('Neuer Kommentar zu Ihrem Ticket', content, {
+    const html = this.generateEmailWrapper(isFromCustomer ? 'Antwort vom Kunden' : 'Neue Notiz', content, {
       text: 'Ticket öffnen',
       url: ticketUrl
-    });
+    }, { preheader: `${commenterName}: ${commentContent.slice(0, 120)}`, label: 'Ticketsystem' });
 
     const text = `
-Neuer Kommentar zu Ihrem Ticket
+${isFromCustomer ? 'Antwort vom Kunden' : 'Neue Notiz'}
 
-Hallo ${assigneeName},
+Hallo ${firstName(assigneeName)},
 
-Es gibt einen neuen Kommentar zu Ihrem zugewiesenen Ticket.
+${commenterName} hat ${isFromCustomer ? 'auf dein Ticket geantwortet' : 'eine interne Notiz zu deinem Ticket geschrieben'}.
 
 Ticket #${ticketNumber}: ${ticketTitle}
 Kunde: ${customerName}
@@ -1538,7 +1559,7 @@ ${commentContent.substring(0, 1000)}${commentContent.length > 1000 ? '...' : ''}
 Ticket öffnen: ${ticketUrl}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
 
     return await this.sendEmail({
@@ -1561,47 +1582,50 @@ RamboFlow von ramboeck.IT
     return labels[status] || status;
   }
 
+  /** Kurzer Verlauf: frühere Nachrichten als Teaser, Rest im Portal */
+  private emailHistory(history: TicketMailHistoryItem[]): string {
+    if (history.length === 0) return '';
+    const fmt = (iso: string) => {
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? '' : d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+    };
+    const items = history.map(h => {
+      const t = h.text.replace(/\s+/g, ' ').trim();
+      const teaser = t.length > 180 ? `${t.slice(0, 180).trimEnd()} …` : t;
+      return `
+        <tr>
+          <td style="padding: 10px 0; border-top: 1px solid #F3F4F6;">
+            <p style="margin: 0 0 2px 0; font-size: 12px; color: #6B7280;"><strong style="color: #374151;">${escapeHtml(h.author)}</strong> &nbsp;·&nbsp; ${fmt(h.at)}</p>
+            <p style="margin: 0; font-size: 13px; line-height: 19px; color: #4B5563;">${escapeHtml(teaser)}</p>
+          </td>
+        </tr>`;
+    }).join('');
+    return `
+      <p style="margin: 26px 0 4px 0; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #6B7280;">Bisheriger Verlauf</p>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${items}</table>`;
+  }
+
   private generateTicketReplyHTML(
     customerName: string,
     ticketNumber: string,
     ticketTitle: string,
     replyContent: string,
     replierName: string,
-    portalUrl: string
+    portalUrl: string,
+    history: TicketMailHistoryItem[] = [],
   ): string {
     const content = `
-      <h2 style="color: #1f2937; margin: 0 0 20px 0; font-size: 22px;">Hallo ${customerName},</h2>
-      <p style="color: #4b5563; font-size: 16px; line-height: 1.7; margin: 0 0 24px 0;">
-        Sie haben eine neue Antwort zu Ihrem Ticket erhalten.
-      </p>
-
-      <div style="background-color: #FEF7F4; border-left: 4px solid #F27024; padding: 16px; margin: 24px 0; border-radius: 0 8px 8px 0;">
-        <p style="color: #6b7280; font-size: 13px; margin: 0 0 4px 0;">
-          <strong>Ticket #${ticketNumber}</strong>
-        </p>
-        <p style="color: #1f2937; font-size: 16px; font-weight: 600; margin: 0;">
-          ${escapeHtml(ticketTitle)}
-        </p>
-      </div>
-
-      <div style="background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 20px; margin: 24px 0;">
-        <p style="color: #F27024; font-size: 14px; font-weight: 600; margin: 0 0 12px 0;">
-          ${replierName} schrieb:
-        </p>
-        <p style="color: #1f2937; font-size: 15px; line-height: 1.7; margin: 0; white-space: pre-wrap;">
-${replyContent}
-        </p>
-      </div>
-
-      <p style="color: #6b7280; font-size: 14px; margin: 24px 0 0 0; line-height: 1.6;">
-        Sie können direkt auf diese E-Mail antworten oder das Kundenportal nutzen.
-      </p>
+      ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, `es gibt eine neue Antwort zu Ihrem Ticket.`)}
+      ${this.emailTicketCard(ticketNumber, ticketTitle)}
+      ${this.emailMessage(`${escapeHtml(replierName)} schrieb`, replyContent, 4000)}
+      ${this.emailHistory(history)}
+      ${this.emailNote('Sie können direkt auf diese E-Mail antworten – Ihre Nachricht wird automatisch dem Ticket zugeordnet.')}
     `;
 
     return this.generateEmailWrapper('Neue Antwort zu Ihrem Ticket', content, {
-      text: 'Im Portal antworten',
+      text: history.length > 0 ? 'Gesamten Verlauf im Portal ansehen' : 'Ticket im Portal ansehen',
       url: portalUrl
-    });
+    }, { audience: 'customer', preheader: `${replierName}: ${replyContent.replace(/\s+/g, ' ').slice(0, 120)}` });
   }
 
   private generateTicketReplyText(
@@ -1615,9 +1639,9 @@ ${replyContent}
     return `
 Neue Antwort zu Ihrem Ticket
 
-Hallo ${customerName},
+Guten Tag ${customerName},
 
-Sie haben eine neue Antwort zu Ihrem Ticket erhalten.
+es gibt eine neue Antwort zu Ihrem Ticket.
 
 Ticket #${ticketNumber}: ${ticketTitle}
 
@@ -1631,7 +1655,7 @@ Im Portal antworten: ${portalUrl}
 Sie können direkt auf diese E-Mail antworten oder das Kundenportal nutzen.
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -1643,46 +1667,27 @@ RamboFlow von ramboeck.IT
     newStatus: string,
     portalUrl: string
   ): string {
-    const resolvedNote = newStatus === 'resolved'
-      ? `<div style="background-color: #d1fae5; border-radius: 8px; padding: 16px; margin: 24px 0; text-align: center;">
-          <p style="color: #065f46; font-size: 15px; margin: 0;">
-            Ihr Ticket wurde als gelöst markiert. Falls Sie weitere Fragen haben, können Sie jederzeit antworten.
-          </p>
-        </div>`
-      : '';
+    const resolved = newStatus === 'resolved' || newStatus === 'closed';
+    const statusPill = (st: string, active: boolean) => active
+      ? this.emailPill(this.getStatusLabel(st), resolved ? '#047857' : '#C2410C', resolved ? '#D1FAE5' : '#FFEDD5')
+      : this.emailPill(this.getStatusLabel(st), '#6B7280', '#F3F4F6');
 
     const content = `
-      <h2 style="color: #1f2937; margin: 0 0 20px 0; font-size: 22px;">Hallo ${customerName},</h2>
-      <p style="color: #4b5563; font-size: 16px; line-height: 1.7; margin: 0 0 24px 0;">
-        der Status Ihres Tickets wurde aktualisiert.
-      </p>
-
-      <div style="background-color: #FEF7F4; border-left: 4px solid #F27024; padding: 16px; margin: 24px 0; border-radius: 0 8px 8px 0;">
-        <p style="color: #6b7280; font-size: 13px; margin: 0 0 4px 0;">
-          <strong>Ticket #${ticketNumber}</strong>
-        </p>
-        <p style="color: #1f2937; font-size: 16px; font-weight: 600; margin: 0;">
-          ${escapeHtml(ticketTitle)}
-        </p>
-      </div>
-
-      <div style="text-align: center; margin: 24px 0;">
-        <span style="display: inline-block; padding: 10px 20px; background-color: #f3f4f6; color: #6b7280; border-radius: 6px; font-size: 14px;">
-          ${this.getStatusLabel(oldStatus)}
-        </span>
-        <span style="display: inline-block; margin: 0 12px; color: #9ca3af; font-size: 18px;">→</span>
-        <span style="display: inline-block; padding: 10px 20px; background-color: #FEF7F4; color: #F27024; border-radius: 6px; font-size: 14px; font-weight: 600;">
-          ${this.getStatusLabel(newStatus)}
-        </span>
-      </div>
-
-      ${resolvedNote}
+      ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, resolved
+        ? 'Ihr Ticket wurde als erledigt markiert.'
+        : 'der Status Ihres Tickets hat sich geändert.')}
+      ${this.emailTicketCard(ticketNumber, ticketTitle)}
+      ${this.emailDetails([
+        ['Vorher', statusPill(oldStatus, false)],
+        ['Jetzt', statusPill(newStatus, true)],
+      ])}
+      ${resolved ? this.emailNote('Ist noch etwas offen? Antworten Sie einfach auf diese E-Mail, dann öffnen wir das Ticket wieder.') : ''}
     `;
 
-    return this.generateEmailWrapper('Ticket-Status aktualisiert', content, {
+    return this.generateEmailWrapper('Status aktualisiert', content, {
       text: 'Ticket im Portal ansehen',
       url: portalUrl
-    });
+    }, { audience: 'customer', preheader: `#${ticketNumber}: ${this.getStatusLabel(newStatus)}` });
   }
 
   private generateTicketStatusChangeText(
@@ -1696,7 +1701,7 @@ RamboFlow von ramboeck.IT
     return `
 Ticket-Status aktualisiert
 
-Hallo ${customerName},
+Guten Tag ${customerName},
 
 der Status Ihres Tickets wurde aktualisiert.
 
@@ -1708,7 +1713,7 @@ ${newStatus === 'resolved' ? 'Ihr Ticket wurde als gelöst markiert. Falls Sie w
 Ticket im Portal ansehen: ${portalUrl}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -1720,32 +1725,16 @@ RamboFlow von ramboeck.IT
     portalUrl: string
   ): string {
     const content = `
-      <h2 style="color: #1f2937; margin: 0 0 20px 0; font-size: 22px;">Hallo ${customerName},</h2>
-      <p style="color: #4b5563; font-size: 16px; line-height: 1.7; margin: 0 0 24px 0;">
-        vielen Dank für Ihre Anfrage. Wir haben Ihr Ticket erhalten und kümmern uns schnellstmöglich darum.
-      </p>
-
-      <div style="background-color: #d1fae5; border-left: 4px solid #10b981; padding: 16px; margin: 24px 0; border-radius: 0 8px 8px 0;">
-        <p style="color: #065f46; font-size: 13px; margin: 0 0 4px 0;">
-          <strong>Ticket #${ticketNumber}</strong>
-        </p>
-        <p style="color: #065f46; font-size: 16px; font-weight: 600; margin: 0 0 12px 0;">
-          ${escapeHtml(ticketTitle)}
-        </p>
-        <p style="color: #047857; font-size: 14px; margin: 0; white-space: pre-wrap; line-height: 1.6;">
-${ticketDescription.substring(0, 300)}${ticketDescription.length > 300 ? '...' : ''}
-        </p>
-      </div>
-
-      <p style="color: #6b7280; font-size: 14px; margin: 24px 0 0 0; line-height: 1.6;">
-        Sie erhalten eine Benachrichtigung, sobald wir Ihnen antworten.
-      </p>
+      ${this.emailIntro(`Guten Tag ${escapeHtml(customerName)},`, 'vielen Dank für Ihre Anfrage. Wir haben Ihr Ticket erhalten und melden uns schnellstmöglich bei Ihnen.')}
+      ${this.emailTicketCard(ticketNumber, ticketTitle)}
+      ${ticketDescription ? this.emailMessage('Ihre Anfrage', ticketDescription, 1500) : ''}
+      ${this.emailNote(`Bitte geben Sie bei Rückfragen die Ticketnummer <strong>#${escapeHtml(ticketNumber)}</strong> an – oder antworten Sie einfach auf diese E-Mail.`)}
     `;
 
-    return this.generateEmailWrapper('Ticket erfolgreich erstellt', content, {
+    return this.generateEmailWrapper('Ticket eingegangen', content, {
       text: 'Ticket im Portal verfolgen',
       url: portalUrl
-    });
+    }, { audience: 'customer', preheader: `Wir haben Ihre Anfrage #${ticketNumber} erhalten.` });
   }
 
   private generateTicketCreatedText(
@@ -1756,9 +1745,9 @@ ${ticketDescription.substring(0, 300)}${ticketDescription.length > 300 ? '...' :
     portalUrl: string
   ): string {
     return `
-Ticket erfolgreich erstellt
+Ticket eingegangen
 
-Hallo ${customerName},
+Guten Tag ${customerName},
 
 vielen Dank für Ihre Anfrage. Wir haben Ihr Ticket erhalten und kümmern uns schnellstmöglich darum.
 
@@ -1771,7 +1760,7 @@ Ticket im Portal verfolgen: ${portalUrl}
 Sie erhalten eine Benachrichtigung, sobald wir Ihnen antworten.
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -2001,7 +1990,7 @@ Mit freundlichen Grüßen,
 ${senderName}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -2153,7 +2142,7 @@ Mit freundlichen Grüßen,
 ${senderName}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -2233,7 +2222,7 @@ Bitte erteilen Sie Ihre Freigabe, damit wir die Wartung wie geplant durchführen
 Jetzt Freigabe erteilen: ${approvalUrl}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 
@@ -2306,7 +2295,7 @@ ${action === 'approved'
   : 'Bitte kontaktieren Sie den Kunden für weitere Abstimmung.'}
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
   // ===========================================
@@ -2528,7 +2517,7 @@ Falls Sie diese E-Mail nicht angefordert haben, koennen Sie sie ignorieren.
 Es wird kein Konto erstellt, solange Sie den Link nicht aktivieren.
 
 --
-RamboFlow von ramboeck.IT
+ramboeck.IT · IT-Dienstleistungen & Consulting
     `.trim();
   }
 }

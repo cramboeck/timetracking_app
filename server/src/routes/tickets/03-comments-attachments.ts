@@ -145,7 +145,28 @@ router.post('/:id/comments', authenticateToken, attachOrganization, requireOrgRo
               } else {
                 // Send standard notification email via SMTP
                 const portalTicketUrl = `${PORTAL_URL}/portal/tickets/${ticketId}`;
+                // Verlauf als Teaser: die zwei letzten früheren, für den Kunden sichtbaren Nachrichten
+                const historyRows = await query(`
+                  SELECT tc.content, tc.created_at,
+                         (tc.customer_contact_id IS NOT NULL OR tc.portal_user_id IS NOT NULL) AS from_customer,
+                         COALESCE(u.display_name, u.username,
+                                  NULLIF(TRIM(CONCAT(cc.first_name, ' ', cc.last_name)), ''), cpu.name, 'Kunde') AS author
+                    FROM ticket_comments tc
+                    LEFT JOIN users u ON u.id = tc.user_id
+                    LEFT JOIN customer_contacts cc ON cc.id = tc.customer_contact_id
+                    LEFT JOIN customer_portal_users cpu ON cpu.id = tc.portal_user_id
+                   WHERE tc.ticket_id = $1 AND tc.id <> $2 AND COALESCE(tc.is_internal, false) = false
+                   ORDER BY tc.created_at DESC
+                   LIMIT 2
+                `, [ticketId, commentId]).catch(() => ({ rows: [] as Array<Record<string, unknown>> }));
+                const history = historyRows.rows.map(r => ({
+                  author: String(r.author ?? ''),
+                  at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at ?? ''),
+                  text: String(r.content ?? ''),
+                  fromCustomer: Boolean(r.from_customer),
+                }));
                 emailService.sendTicketReplyNotification({
+                  history,
                   to: recipientEmail,
                   customerName: recipientName,
                   ticketNumber: ticket.ticket_number,
