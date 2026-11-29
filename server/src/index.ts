@@ -265,47 +265,55 @@ const readyHandler = async (req: any, res: any) => {
 app.get('/ready', readyHandler);
 app.get('/api/ready', readyHandler);
 
-// Start notification jobs
-startNotificationJobs();
+// Hintergrund-Jobs (Postfächer, sevDesk/Infinigate/NinjaOne-Syncs, Erinnerungs-
+// Mails). BACKGROUND_JOBS_ENABLED=false für Probe-Wiederherstellungen: Eine
+// zurückgespielte Kopie würde sonst mit den gespeicherten Zugangsdaten die
+// ECHTEN Postfächer abrufen/verschieben und Syncs/Mails auslösen.
+if (process.env.BACKGROUND_JOBS_ENABLED !== 'false') {
+  // Start notification jobs
+  startNotificationJobs();
 
-// Start NinjaRMM auto-sync jobs
-startNinjaJobs();
+  // Start NinjaRMM auto-sync jobs
+  startNinjaJobs();
 
-// Start Customer Health Score jobs (daily at 2:00 AM)
-startHealthScoreJobs();
+  // Start Customer Health Score jobs (daily at 2:00 AM)
+  startHealthScoreJobs();
 
-// Start sevDesk-Voucher-Sync (alle 30 Min) - spiegelt eingehende Vouchers
-// in processed_invoices, damit Belege aus dem sevDesk-WebUI auch in der
-// RamboFlow-Inbox/Suche erscheinen.
-startSevdeskVoucherSyncJob();
+  // Start sevDesk-Voucher-Sync (alle 30 Min) - spiegelt eingehende Vouchers
+  // in processed_invoices, damit Belege aus dem sevDesk-WebUI auch in der
+  // RamboFlow-Inbox/Suche erscheinen.
+  startSevdeskVoucherSyncJob();
 
-// Start sevDesk-Kunden-Auto-Sync (täglich 06:15) - importiert neue sevDesk-
-// Kunden automatisch für User mit aktiviertem Toggle „Kunden automatisch
-// synchronisieren" und benachrichtigt sie per E-Mail.
-startSevdeskCustomerSyncJob();
+  // Start sevDesk-Kunden-Auto-Sync (täglich 06:15) - importiert neue sevDesk-
+  // Kunden automatisch für User mit aktiviertem Toggle „Kunden automatisch
+  // synchronisieren" und benachrichtigt sie per E-Mail.
+  startSevdeskCustomerSyncJob();
 
-// Start Infinigate-Sync (täglich 06:45) - importiert neue Distributor-
-// Rechnungen inkl. Lizenzdaten/Endkunden in invoice_line_items.
-startInfinigateSyncJob();
+  // Start Infinigate-Sync (täglich 06:45) - importiert neue Distributor-
+  // Rechnungen inkl. Lizenzdaten/Endkunden in invoice_line_items.
+  startInfinigateSyncJob();
 
-// Start Contract Hours Check job (daily at 6:00 AM)
-// Warns when customers approach/exceed their included monthly hours
-startContractHoursJob();
-startCoverageReminderJob();
+  // Start Contract Hours Check job (daily at 6:00 AM)
+  // Warns when customers approach/exceed their included monthly hours
+  startContractHoursJob();
+  startCoverageReminderJob();
 
-// Start Invoice Inbox Cron (every 15 minutes)
-// Polls invoice mailbox, extracts attachments, runs OCR, creates draft entries
-startInvoiceInboxJob();
-startGeocodeCustomersJob();
-startLicenseExpiryJob();
-startWarrantyExpiryJob();
-startApiTokenMaintenanceJob();
-startOrderMailboxJob();
-startSupportInboxJob();
-// Einmaliger Logo-Backfill für Bestandskunden (Boot +3 min, sequenziell)
-startLogoBackfill();
-// NinjaOne-Geräte einmalig als Assets übernehmen (Boot +90 s, idempotent)
-setTimeout(() => { void backfillAssetsFromNinja(); }, 90_000);
+  // Start Invoice Inbox Cron (every 15 minutes)
+  // Polls invoice mailbox, extracts attachments, runs OCR, creates draft entries
+  startInvoiceInboxJob();
+  startGeocodeCustomersJob();
+  startLicenseExpiryJob();
+  startWarrantyExpiryJob();
+  startApiTokenMaintenanceJob();
+  startOrderMailboxJob();
+  startSupportInboxJob();
+  // Einmaliger Logo-Backfill für Bestandskunden (Boot +3 min, sequenziell)
+  startLogoBackfill();
+  // NinjaOne-Geräte einmalig als Assets übernehmen (Boot +90 s, idempotent)
+  setTimeout(() => { void backfillAssetsFromNinja(); }, 90_000);
+} else {
+  console.warn('⏸️  Hintergrund-Jobs deaktiviert (BACKGROUND_JOBS_ENABLED=false) — keine Postfach-Abrufe, Syncs oder Erinnerungen');
+}
 
 // Start server
 app.listen(PORT, () => {

@@ -1,0 +1,29 @@
+# =============================================================================
+# Probe-Wiederherstellung (Restore-Drill) — NUR für einen isolierten Testserver
+# =============================================================================
+# Ergänzt docker-compose.production.yml:
+#   - nginx nur HTTP auf Port 8088 (keine Zertifikate, kein 443)
+#   - certbot startet nicht
+#   - Hintergrund-Jobs AUS, E-Mails im Testmodus (zusätzlich in .env.drill setzen)
+#
+# Start:
+#   docker compose -f docker-compose.production.yml -f docker-compose.restore-drill.yml \
+#     --env-file .env.drill up -d --build database backend frontend nginx
+#
+# Anleitung: docs/setup/RESTORE-DRILL.md
+# =============================================================================
+services:
+  backend:
+    environment:
+      BACKGROUND_JOBS_ENABLED: "false"
+      EMAIL_TEST_MODE: "true"
+
+  nginx:
+    ports: !override
+      - "8088:80"
+    volumes: !override
+      - ./nginx/nginx.production.http-only.conf:/etc/nginx/nginx.conf:ro
+    command: !reset null
+
+  certbot:
+    profiles: ["disabled"]

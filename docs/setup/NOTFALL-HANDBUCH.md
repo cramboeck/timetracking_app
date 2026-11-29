@@ -94,6 +94,9 @@ Vorher immer einen Hetzner-Snapshot anlegen.
 3. NetBird-Client auf dem neuen Server neu verbinden (Setup-Key aus dem Dashboard), Gruppe `server-ramboflow`.
 4. Hetzner Cloud Firewall an den neuen Server hängen (80/443/ICMP).
 
+### Probe-Wiederherstellung (halbjährlich üben)
+Kompletter Restore auf einer Test-VM (Proxmox) mit Sicherheitsbremsen, Prüfliste und Protokoll: `docs/setup/RESTORE-DRILL.md`. Derselbe Ablauf gilt im Ernstfall (Abschnitt „Unterschiede im echten Ernstfall“).
+
 ### Neuinstallation ohne Server-Backup (letzter Ausweg)
 1. Ubuntu-Server, Docker installieren, Repo klonen (Branch `claude/next-version-roadmap-ks0D0`).
 2. `.env.production` aus dem Passwort-Manager anlegen.
@@ -126,4 +129,5 @@ Vor jedem größeren Eingriff: Hetzner-Snapshot.
 - [ ] Handy: SSH-App mit eigenem Schlüssel + NetBird-App; danach auf srv-docker01 Passwort-Login per SSH abschalten
 - [ ] Container-Images aktualisieren (`docker compose pull` + `build --pull`)
 - [ ] Off-Site-Backup auf Proxmox zu Hause einrichten (`docs/setup/OFFSITE-BACKUP.md`) — bisher nur auf dem Server + im Server-Backup
+- [ ] Erste Probe-Wiederherstellung durchspielen + Protokoll (`docs/setup/RESTORE-DRILL.md`)
 - [ ] Nach dem Urlaub: CrowdSec Phase 2, Conditional Access mit konformen Geräten
