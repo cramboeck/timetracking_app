@@ -82,6 +82,21 @@ await withMcp(readTok.token, async (client, call) => {
   const ends = (d.text.match(/<<ENDE FREMDINHALT>>/g) || []).length;
   check(blocks === ends, `Injection kann keinen Block vorzeitig schließen (${blocks} Anfänge / ${ends} Enden)`);
 
+  // zeiten_liste nennt den Kunden zu jedem Eintrag (v2.4.1) und filtert nach Kunde
+  const today = new Date().toISOString().slice(0, 10);
+  const zl = await call('zeiten_liste', { startDate: '2020-01-01', endDate: today });
+  const entryLines = zl.text.split('\n').filter(l => /^- \d{2}\.\d{2}\.\d{4} · /.test(l));
+  check(zl.text.includes('Summen pro Kunde') && entryLines.length > 0 && entryLines.every(l => l.split(' · ').length >= 4),
+    `zeiten_liste: jede Zeile mit Datum · Kunde · Projekt · Dauer (${entryLines.length} Zeilen)`);
+  const firstCustomer = entryLines.map(l => l.split(' · ')[1]).find(c => !['Intern', 'Abwesenheit', 'Ohne Kunde'].includes(c));
+  if (firstCustomer) {
+    const zk = await call('zeiten_liste', { startDate: '2020-01-01', endDate: today, kunde: firstCustomer });
+    const kLines = zk.text.split('\n').filter(l => /^- \d{2}\.\d{2}\.\d{4} · /.test(l));
+    check(kLines.length > 0 && kLines.every(l => l.split(' · ')[1] === firstCustomer), `zeiten_liste kunde=„${firstCustomer}“ liefert nur dessen Einträge`);
+  }
+  const zx = await call('zeiten_liste', { kunde: 'Gibt-es-sicher-nicht-4711' });
+  check(zx.text.includes('Kein Kunde passt'), 'zeiten_liste: unbekannter Kunde → klare Meldung');
+
   const before = (await http('GET', '/entries?all=true', { token: jwt })).data.data.length;
   const w = await call('zeit_erfassen', { beschreibung: 'Szenario', datum: '2026-11-20', von: '07:00', bis: '07:15', intern: 'admin' });
   const after = (await http('GET', '/entries?all=true', { token: jwt })).data.data.length;

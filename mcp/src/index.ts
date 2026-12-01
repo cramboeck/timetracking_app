@@ -26,7 +26,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 const API_URL = process.env.RAMBOFLOW_API_URL?.replace(/\/$/, '');
 
 /** Token aus Umgebung oder (verschlüsselter) Datei laden. */
@@ -183,39 +183,95 @@ server.tool(
 
 server.tool(
   'zeiten_liste',
-  'Eigene Zeiteinträge auflisten (Datum, Projekt, Beschreibung, Dauer). Standard: aktueller Monat.',
-  { startDate: dateParam, endDate: dateParam, searchText: z.string().max(200).optional() },
+  'Eigene Zeiteinträge auflisten (Datum, Kunde, Projekt, Beschreibung, Dauer) mit Summen pro Kunde. ' +
+    'Standard: aktueller Monat. Optional nach Kunde filtern (Teil des Namens genügt).',
+  {
+    startDate: dateParam,
+    endDate: dateParam,
+    searchText: z.string().max(200).optional(),
+    kunde: z.string().max(100).optional().describe('Kundenname oder Teil davon'),
+  },
   READ_ONLY,
-  async ({ startDate, endDate, searchText }) => {
+  async ({ startDate, endDate, searchText, kunde }) => {
     const range = currentMonthRange();
     const bounds = dayBoundsIso(startDate ?? range.start, endDate ?? range.end);
     const params = new URLSearchParams({
       page: '1',
-      limit: '100',
+      limit: '500',
       startDate: bounds.startIso,
       endDate: bounds.endIso,
     });
     if (searchText) params.set('searchText', searchText);
-    // GET /entries liefert nur projectId — Namen einmal auflösen
-    const [entriesRes, projectsRes] = await Promise.all([
-      api(`/entries?${params.toString()}`),
-      api('/projects'),
-    ]);
-    const entries: any[] = entriesRes.data ?? entriesRes.entries ?? [];
-    const projectNames = new Map<string, string>(
-      (projectsRes.data ?? projectsRes.projects ?? []).map((p: any) => [p.id, p.name])
+
+    // GET /entries liefert nur projectId — Projekt- und Kundennamen einmal auflösen
+    const [projectsRes, customersRes] = await Promise.all([api('/projects'), api('/customers')]);
+    const projects: any[] = projectsRes.data ?? projectsRes.projects ?? [];
+    const customers: any[] = customersRes.data ?? customersRes.customers ?? [];
+    const customerNames = new Map<string, string>(customers.map((c: any) => [c.id, c.name]));
+    const projectInfo = new Map<string, { name: string; customer: string | null }>(
+      projects.map((p: any) => [p.id, { name: p.name, customer: p.customerId ? customerNames.get(p.customerId) ?? null : null }])
     );
-    if (entries.length === 0) return text('Keine Zeiteinträge im Zeitraum gefunden.');
+
+    let kundeLabel = '';
+    if (kunde) {
+      const needle = kunde.trim().toLowerCase();
+      const hits = customers.filter((c: any) => String(c.name ?? '').toLowerCase().includes(needle));
+      const exact = hits.filter((c: any) => String(c.name ?? '').toLowerCase() === needle);
+      const chosen = exact.length === 1 ? exact : hits;
+      if (chosen.length === 0) return text(`Kein Kunde passt zu „${kunde}“.`);
+      if (chosen.length > 1) {
+        return text(`„${kunde}“ ist mehrdeutig. Meinst du:\n${chosen.slice(0, 10).map((c: any) => `- ${c.name}`).join('\n')}`);
+      }
+      params.set('customerId', chosen[0].id);
+      kundeLabel = ` für ${chosen[0].name}`;
+    }
+
+    // Alle Seiten holen, damit die Summen pro Kunde vollständig sind (max. 2000 Einträge)
+    const entries: any[] = [];
+    for (let page = 1; page <= 4; page++) {
+      params.set('page', String(page));
+      const entriesRes = await api(`/entries?${params.toString()}`);
+      entries.push(...(entriesRes.data ?? entriesRes.entries ?? []));
+      if (!entriesRes.pagination?.hasMore) break;
+    }
+    if (entries.length === 0) return text(`Keine Zeiteinträge${kundeLabel} im Zeitraum gefunden.`);
+
+    const INTERNAL = 'Intern';
+    const CATEGORY_LABELS: Record<string, string> = {
+      admin: 'Administration', accounting: 'Buchhaltung', sales: 'Vertrieb', marketing: 'Marketing',
+      training: 'Weiterbildung', meeting: 'Meeting', internal_support: 'Interner Support', travel: 'Reise',
+      vacation: 'Urlaub', sick: 'Krankheit', special_leave: 'Sonderurlaub',
+    };
+    const category = (c: string | null | undefined, fallback: string) => (c ? CATEGORY_LABELS[c] ?? c : fallback);
+    const labelFor = (e: any) => {
+      const p = e.projectId ? projectInfo.get(e.projectId) : undefined;
+      if (p) return { customer: p.customer ?? 'Ohne Kunde', project: p.name };
+      if (e.entryScope === 'absence') return { customer: 'Abwesenheit', project: category(e.internalCategory, 'Abwesenheit') };
+      return { customer: INTERNAL, project: category(e.internalCategory, 'Ohne Projekt') };
+    };
 
     const totalSeconds = entries.reduce((s, e) => s + (e.duration ?? 0), 0);
-    const lines = entries.slice(0, 50).map(e => {
+    const perCustomer = new Map<string, number>();
+    for (const e of entries) {
+      const { customer } = labelFor(e);
+      perCustomer.set(customer, (perCustomer.get(customer) ?? 0) + (e.duration ?? 0));
+    }
+    const sums = [...perCustomer.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([c, sec]) => `- ${c}: ${fmtH(sec / 3600)}`);
+
+    const lines = entries.slice(0, 80).map(e => {
       const date = e.startTime ? new Date(e.startTime).toLocaleDateString('de-DE') : '?';
       const hours = fmtH((e.duration ?? 0) / 3600);
-      const project = projectNames.get(e.projectId) ?? e.internalCategory ?? 'Ohne Projekt';
-      return `- ${date} · ${project} · ${hours}${e.description ? ` — ${e.description}` : ''}`;
+      const { customer, project } = labelFor(e);
+      const billable = e.isBillable === false && customer !== INTERNAL && customer !== 'Abwesenheit' ? ' (nicht abrechenbar)' : '';
+      return `- ${date} · ${customer} · ${project} · ${hours}${billable}${e.description ? ` — ${e.description}` : ''}`;
     });
-    const more = entries.length > 50 ? `\n… und ${entries.length - 50} weitere` : '';
-    return text(`${entries.length} Einträge, gesamt ${fmtH(totalSeconds / 3600)}:\n${lines.join('\n')}${more}`);
+    const more = entries.length > 80 ? `\n… und ${entries.length - 80} weitere (Zeitraum oder Kunde eingrenzen)` : '';
+    return text(
+      `${entries.length} Einträge${kundeLabel}, gesamt ${fmtH(totalSeconds / 3600)}.\n\n` +
+      `Summen pro Kunde:\n${sums.join('\n')}\n\nEinträge:\n${lines.join('\n')}${more}`
+    );
   }
 );
 

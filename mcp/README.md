@@ -10,7 +10,7 @@ laufen mit einem API-Token durch die normalen Routen — Berechtigungen
 | Tool | Zweck |
 |---|---|
 | `abrechnung_uebersicht` | Offene/abgerechnete Zeiten pro Kunde mit Beträgen (Default: aktueller Monat) |
-| `zeiten_liste` | Eigene Zeiteinträge (Datum, Projekt, Beschreibung, Dauer) |
+| `zeiten_liste` | Eigene Zeiteinträge (Datum, Kunde, Projekt, Beschreibung, Dauer) mit Summen pro Kunde; optional `kunde` als Filter |
 | `tickets_liste` | Tickets filtern (status, searchText, assignedTo) |
 | `ticket_details` | Ein Ticket inkl. letzter Kommentare (per `TKT-000123`) |
 | `kunden_liste` | Kunden suchen (Name, Kundennummer, E-Mail) |

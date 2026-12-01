@@ -1,6 +1,6 @@
 {
   "name": "ramboflow-mcp",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "RamboFlow MCP-Server — Abrechnung, Zeiten, Tickets und Kunden lesen; Zeiten erfassen und Tickets kommentieren über die RamboFlow-REST-API",
   "type": "module",
   "main": "dist/index.js",
