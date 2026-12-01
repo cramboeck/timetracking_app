@@ -1,16 +1,17 @@
 import { useState, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
-import { Pencil, Trash2, Ticket as TicketIcon, Wrench, Wifi, WifiOff, Package, RefreshCw, QrCode, Tag, Eye, History } from 'lucide-react';
+import { Pencil, Trash2, Ticket as TicketIcon, Wrench, Wifi, WifiOff, Package, QrCode, Tag, Eye, History } from 'lucide-react';
 import { Modal } from '../Modal';
 import { Button } from '../ui/Button';
 import { useConfirm, useToast } from '../../contexts/UIContext';
 import { ticketPath } from '../AreaNavigation';
-import { assetsApi, ninjaApi, ASSET_STATUS_LABELS, ASSET_TYPE_LABELS, type Asset } from '../../services/api';
+import { assetsApi, ASSET_STATUS_LABELS, ASSET_TYPE_LABELS, type Asset } from '../../services/api';
 import { AssetTypeIcon, WarrantyLabel, fmtDate, statusBadgeClass } from './assetUi';
 import { AssetDialog } from './AssetDialog';
 import { AssetAttachments } from './AssetAttachments';
 import { AssetTimeline } from './AssetTimeline';
+import { AssetNinjaPanel } from './AssetNinjaPanel';
 
 const LabelPrintDialog = lazy(() => import('./LabelPrintDialog').then(m => ({ default: m.LabelPrintDialog })));
 
@@ -52,30 +53,6 @@ export const AssetDetail = ({ assetId, onClose, canDelete, closeOnNavigate = tru
   });
 
   const ninjaRef = asset?.ninjaDeviceRef ?? null;
-  const { data: patches } = useQuery({
-    queryKey: ['assets', 'ninja-patches', ninjaRef],
-    queryFn: async () => (await ninjaApi.getDeviceOSPatches(ninjaRef!)).data,
-    enabled: !!ninjaRef,
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-  const { data: software } = useQuery({
-    queryKey: ['assets', 'ninja-software', ninjaRef],
-    queryFn: async () => (await ninjaApi.getDeviceSoftware(ninjaRef!)).data,
-    enabled: !!ninjaRef,
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-  const refreshNinja = useMutation({
-    mutationFn: async () => {
-      await Promise.all([ninjaApi.refreshDeviceOSPatches(ninjaRef!), ninjaApi.refreshDeviceSoftware(ninjaRef!)]);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['assets', 'ninja-patches', ninjaRef] });
-      queryClient.invalidateQueries({ queryKey: ['assets', 'ninja-software', ninjaRef] });
-    },
-    onError: () => showToast('NinjaOne-Daten konnten nicht aktualisiert werden', 'error'),
-  });
 
   const remove = useMutation({
     mutationFn: async (a: Asset) => assetsApi.remove(a.id),
@@ -178,35 +155,7 @@ export const AssetDetail = ({ assetId, onClose, canDelete, closeOnNavigate = tru
               <div className="rounded-xl bg-gray-50 dark:bg-dark-200 p-3 text-sm text-gray-700 dark:text-dark-500 whitespace-pre-wrap">{asset.notes}</div>
             )}
 
-            {ninjaRef && (
-              <div className="rounded-xl border border-gray-200 dark:border-dark-border p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-medium text-gray-900 dark:text-white">NinjaOne</p>
-                  <Button variant="ghost" size="sm" onClick={() => refreshNinja.mutate()} disabled={refreshNinja.isPending}
-                    icon={<RefreshCw size={14} className={refreshNinja.isPending ? 'animate-spin' : ''} />}>
-                    Aktualisieren
-                  </Button>
-                </div>
-                <div className="grid grid-cols-2 gap-3 mt-2 text-sm">
-                  <div>
-                    <p className="text-xs text-gray-500 dark:text-dark-400">Ausstehende Patches</p>
-                    <p className={`font-semibold ${patches && patches.pendingCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-white'}`}>
-                      {patches ? patches.pendingCount : '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-500 dark:text-dark-400">Installierte Software</p>
-                    <p className="font-semibold text-gray-900 dark:text-white">{software ? software.software.length : '—'}</p>
-                  </div>
-                </div>
-                {patches && patches.pending.length > 0 && (
-                  <ul className="mt-2 space-y-1 text-xs text-gray-600 dark:text-dark-400">
-                    {patches.pending.slice(0, 5).map(p => <li key={p.id} className="truncate">• {p.kbNumber ? `${p.kbNumber} – ` : ''}{p.name}</li>)}
-                    {patches.pending.length > 5 && <li>… und {patches.pending.length - 5} weitere</li>}
-                  </ul>
-                )}
-              </div>
-            )}
+            {ninjaRef && <AssetNinjaPanel assetId={asset.id} />}
 
             <div>
               <p className="text-sm font-medium text-gray-900 dark:text-white mb-2">Tickets & Wartungen</p>

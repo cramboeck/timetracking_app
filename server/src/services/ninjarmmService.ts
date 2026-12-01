@@ -1,3 +1,4 @@
+import { ninjaTimestamp } from '../utils/ninjaData';
 import { query } from '../config/database';
 import { syncAssetsFromNinja } from './assetService';
 import { v4 as uuidv4 } from 'uuid';
@@ -1269,6 +1270,23 @@ export async function getLocalDevices(
 // Software Inventory
 // ============================================
 
+/** NinjaOne liefert Listen je nach Endpunkt direkt oder als { results: [...] }. */
+function asNinjaList(data: unknown): any[] {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results)) {
+    return (data as { results: any[] }).results;
+  }
+  return [];
+}
+
+/** Feldnamen der ersten Antwortzeile protokollieren (nur Schlüssel, keine Werte). */
+const loggedNinjaShapes = new Set<string>();
+function logNinjaShape(kind: string, list: any[]): void {
+  if (loggedNinjaShapes.has(kind) || list.length === 0 || typeof list[0] !== 'object') return;
+  loggedNinjaShapes.add(kind);
+  console.log(`[NinjaOne] Felder ${kind}: ${Object.keys(list[0]).sort().join(', ')}`);
+}
+
 export interface DeviceSoftware {
   id: string;
   deviceId: string;
@@ -1304,10 +1322,8 @@ export async function fetchAndStoreDeviceSoftware(
   let softwareList: any[] = [];
 
   try {
-    softwareList = await ninjaFetch(config, `/device/${ninjaDeviceId}/software`);
-    if (!Array.isArray(softwareList)) {
-      softwareList = [];
-    }
+    softwareList = asNinjaList(await ninjaFetch(config, `/device/${ninjaDeviceId}/software`));
+    logNinjaShape('software', softwareList);
     console.log(`[Software] Found ${softwareList.length} software entries`);
   } catch (err) {
     console.error(`[Software] Failed to fetch software: ${(err as Error).message}`);
@@ -1325,8 +1341,11 @@ export async function fetchAndStoreDeviceSoftware(
     const name = sw.name || sw.displayName || 'Unknown';
     const publisher = sw.publisher || sw.vendor || null;
     const version = sw.version || sw.displayVersion || null;
-    const installDate = sw.installDate || sw.installedOn || null;
-    const sizeBytes = sw.size || sw.estimatedSize ? (sw.estimatedSize * 1024) : null;
+    const installDateRaw = sw.installDate ?? sw.installedOn ?? null;
+    const installDate = typeof installDateRaw === 'number'
+      ? (ninjaTimestamp(installDateRaw)?.toISOString().slice(0, 10) ?? null)
+      : (installDateRaw || null);
+    const sizeBytes = sw.size ? Number(sw.size) : (sw.estimatedSize ? Number(sw.estimatedSize) * 1024 : null);
 
     try {
       await query(
@@ -1464,7 +1483,8 @@ export async function fetchAndStoreDeviceOSPatches(
   };
 
   // Process installed patches
-  const installedList = Array.isArray(installedPatches) ? installedPatches : [];
+  const installedList = asNinjaList(installedPatches);
+  logNinjaShape('os-patch-installs', installedList);
   console.log(`[OS Patches] Found ${installedList.length} installed patches`);
 
   for (const patch of installedList) {
@@ -1474,34 +1494,37 @@ export async function fetchAndStoreDeviceOSPatches(
     const description = patch.description || patch.details || null;
     const severity = patch.severity || patch.criticality || null;
     const category = patch.category || patch.type || patch.classification || null;
-    const installDate = patch.installedOn || patch.installDate || patch.installedAt || null;
+    const installedAt = ninjaTimestamp(patch.installedAt ?? patch.installedOn ?? patch.installDate ?? patch.timestamp);
+    const installDate = installedAt ? installedAt.toISOString() : null;
     const sizeBytes = patch.size || patch.sizeInBytes || null;
+    // os-patch-installs enthält auch gescheiterte Installationen (status FAILED)
+    const installType: 'installed' | 'failed' = String(patch.status || '').toLowerCase().includes('fail') ? 'failed' : 'installed';
 
     try {
       await query(
         `INSERT INTO ninjarmm_device_os_patches
          (id, device_id, patch_type, kb_number, name, description, severity, category, install_date, installed_on, size_bytes, status, ninja_patch_id)
-         VALUES ($1, $2, 'installed', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         VALUES ($1, $2, $13, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (device_id, patch_type, name, kb_number) DO UPDATE SET
            description = EXCLUDED.description,
            severity = EXCLUDED.severity,
            category = EXCLUDED.category,
            install_date = EXCLUDED.install_date`,
         [id, deviceId, kbNumber, name, description, severity, category,
-         installDate ? new Date(installDate) : null, installDate, sizeBytes,
-         patch.status || 'installed', patch.id || null]
+         installedAt, installDate, sizeBytes,
+         patch.status || 'installed', patch.id != null ? String(patch.id) : null, installType]
       );
 
-      result.installed.push({
+      (installType === 'failed' ? result.pending : result.installed).push({
         id,
         deviceId,
-        patchType: 'installed',
+        patchType: installType,
         kbNumber,
         name,
         description,
         severity,
         category,
-        installDate: installDate ? new Date(installDate) : null,
+        installDate: installedAt,
         installedOn: installDate,
         sizeBytes,
         status: patch.status || 'installed',
@@ -1512,7 +1535,8 @@ export async function fetchAndStoreDeviceOSPatches(
   }
 
   // Process pending patches
-  const pendingList = Array.isArray(pendingPatches) ? pendingPatches : [];
+  const pendingList = asNinjaList(pendingPatches);
+  logNinjaShape('os-patches', pendingList);
   console.log(`[OS Patches] Found ${pendingList.length} pending patches`);
 
   for (const patch of pendingList) {
@@ -1523,7 +1547,7 @@ export async function fetchAndStoreDeviceOSPatches(
     const severity = patch.severity || patch.criticality || null;
     const category = patch.category || patch.type || patch.classification || null;
     const sizeBytes = patch.size || patch.sizeInBytes || null;
-    const status = patch.status || 'pending';
+    const status = String(patch.status || 'pending');
 
     // Determine patch type based on status
     let patchType: 'pending' | 'failed' | 'rejected' = 'pending';
@@ -1544,7 +1568,7 @@ export async function fetchAndStoreDeviceOSPatches(
            category = EXCLUDED.category,
            status = EXCLUDED.status`,
         [id, deviceId, patchType, kbNumber, name, description, severity, category,
-         sizeBytes, status, patch.id || null]
+         sizeBytes, status, patch.id != null ? String(patch.id) : null]
       );
 
       result.pending.push({

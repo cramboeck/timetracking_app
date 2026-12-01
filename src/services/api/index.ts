@@ -247,6 +247,7 @@ export default api;
 
 // Assets (AS-1/2/3) — Geräte unabhängig von NinjaOne
 export { assetsApi, assetToolsApi, ASSET_TYPE_LABELS, ASSET_STATUS_LABELS } from './assets';
+export type { AssetNinjaInfo, AssetNinjaPatch, AssetNinjaRefresh } from './assets';
 export type {
   Asset, AssetHistory, AssetInput, AssetListFilters, AssetType, AssetStatus,
   AssetEvent, AssetAttachment, AssetDetailData, LabelData, LabelCompany,

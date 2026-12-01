@@ -128,7 +128,74 @@ export const assetsApi = {
 
   syncNinja: async (): Promise<{ success: boolean; data: { created: number; linked: number; updated: number } }> =>
     authFetch('/assets/sync-ninja', { method: 'POST' }),
+
+  /** NinjaOne-Daten zum Gerät (Hardware, Updates, Software, Schwachstellen-Zähler). */
+  getNinja: async (id: string): Promise<{ success: boolean; data: AssetNinjaInfo }> =>
+    authFetch(`/assets/${encodeURIComponent(id)}/ninja`),
+
+  refreshNinja: async (id: string): Promise<{ success: boolean; data: AssetNinjaInfo; refresh: AssetNinjaRefresh }> =>
+    authFetch(`/assets/${encodeURIComponent(id)}/ninja/refresh`, { method: 'POST' }),
 };
+
+export interface AssetNinjaPatch {
+  id: string;
+  kbNumber: string | null;
+  name: string;
+  severity: string | null;
+  category: string | null;
+  status: string | null;
+  state: 'pending' | 'failed' | 'rejected' | 'installed';
+  installedAt: string | null;
+}
+
+export interface AssetNinjaInfo {
+  deviceId: string;
+  system: {
+    osName: string | null;
+    osBuild: string | null;
+    osRelease: string | null;
+    osArchitecture: string | null;
+    lastBoot: string | null;
+    needsReboot: boolean | null;
+    manufacturer: string | null;
+    model: string | null;
+    processor: string | null;
+    cores: number | null;
+    memoryGb: number | null;
+    domain: string | null;
+    lastLoggedInUser: string | null;
+    publicIp: string | null;
+    privateIp: string | null;
+    volumes: { name: string; capacityGb: number | null; freeGb: number | null }[];
+    syncedAt: string | null;
+  };
+  health: {
+    status: string | null;
+    critical: number | null;
+    high: number | null;
+    medium: number | null;
+    low: number | null;
+    syncedAt: string | null;
+  };
+  patches: {
+    pending: AssetNinjaPatch[];
+    failed: AssetNinjaPatch[];
+    installed: AssetNinjaPatch[];
+    lastFetched: string | null;
+    lastInstalledAt: string | null;
+  };
+  software: {
+    items: { id: string; name: string; publisher: string | null; version: string | null; installDate: string | null }[];
+    lastFetched: string | null;
+  };
+}
+
+export interface AssetNinjaRefresh {
+  patches: boolean;
+  software: boolean;
+  details: boolean;
+  errors: string[];
+}
 
 // ---------------------------------------------------------------------------
 // AS-4…7: Asset-ID, Etiketten, Scan/Inventur, Import, Anhänge, Verlauf

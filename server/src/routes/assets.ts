@@ -6,6 +6,7 @@ import { authenticateToken, AuthRequest } from '../middleware/auth';
 import { validate } from '../middleware/validation';
 import { attachOrganization, requireOrgRole, OrganizationRequest } from '../middleware/organization';
 import { logger } from '../utils/logger';
+import { getAssetNinjaInfo, refreshAssetNinja } from '../services/assetNinjaService';
 import {
   ASSET_SELECT, ASSET_STATUSES, ASSET_TYPES, mapAsset, syncAssetsFromNinja,
   nextAssetTag, logAssetEvent,
@@ -220,6 +221,32 @@ router.post('/from-line-item/:lineItemId', requireOrgRole('admin'), validate(ass
 });
 
 // GET /api/assets/:id — Detail inkl. Verlauf (Tickets + Wartungen)
+// NinjaOne-Daten zum Gerät: Hardware, Updates, Software, Schwachstellen-Zähler
+router.get('/:id/ninja', async (req: AuthRequest, res: Response) => {
+  try {
+    const info = await getAssetNinjaInfo(orgId(req), req.params.id);
+    if (!info) return res.status(404).json({ error: 'Gerät ist nicht mit NinjaOne verknüpft' });
+    res.json({ success: true, data: info });
+  } catch (error) {
+    logger.error('Asset-NinjaOne-Daten konnten nicht geladen werden', { error });
+    res.status(500).json({ error: 'NinjaOne-Daten konnten nicht geladen werden' });
+  }
+});
+
+router.post('/:id/ninja/refresh', requireOrgRole('member'), async (req: AuthRequest, res: Response) => {
+  try {
+    const organizationId = orgId(req);
+    const result = await refreshAssetNinja(organizationId, req.params.id);
+    if (!result) return res.status(404).json({ error: 'Gerät ist nicht mit NinjaOne verknüpft' });
+    if (result.errors.length > 0) logger.warn('NinjaOne-Aktualisierung teilweise fehlgeschlagen', { assetId: req.params.id, errors: result.errors });
+    const info = await getAssetNinjaInfo(organizationId, req.params.id);
+    res.json({ success: true, data: info, refresh: result });
+  } catch (error) {
+    logger.error('NinjaOne-Aktualisierung fehlgeschlagen', { error });
+    res.status(500).json({ error: 'NinjaOne-Daten konnten nicht aktualisiert werden' });
+  }
+});
+
 router.get('/:id', async (req: AuthRequest, res: Response) => {
   try {
     const organizationId = orgId(req);
