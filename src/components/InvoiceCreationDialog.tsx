@@ -18,6 +18,7 @@ import { Button, IconButton } from './ui';
 import { sevdeskApi, BillingSummaryItem, PendingLineItem } from '../services/api';
 import { CustomerSevdeskLink } from './CustomerSevdeskLink';
 import { useToast } from '../contexts/UIContext';
+import { useAuth } from '../contexts/AuthContext';
 
 /** YYYY-MM-DD in LOKALER Zeit — toISOString() rechnet in UTC und machte aus dem
  *  1. Oktober 00:00 (Berlin) den 30. September → Leistungszeitraum um einen Tag verschoben */
@@ -105,12 +106,15 @@ export const InvoiceCreationDialog = ({
     return `Dienstleistungsnachweis_${customerSlug}_${year}_${month}.pdf`;
   };
 
-  // Calculate payment due date based on customer's payment terms
-  const calculateDueDate = () => {
-    const paymentTermsDays = customer.paymentTermsDays || 14;
-    const dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + paymentTermsDays);
-    return dueDate.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  // Grußformel am Ende des Fußtexts (einmal, auch nach KI-Texten).
+  // Zahlungsziel/Fälligkeit gehören NICHT in den Text — sevDesk druckt sie
+  // aus timeToPay selbst auf die Rechnung.
+  const { currentUser } = useAuth();
+  const signatureName = currentUser?.displayName || currentUser?.username || '';
+  const withGreeting = (text: string) => {
+    const body = (text || '').trim();
+    if (/mit freundlichen gr(ü|ue)(ß|ss)en/i.test(body)) return body;
+    return `${body ? `${body}\n\n` : ''}Mit freundlichen Grüßen${signatureName ? `\n${signatureName}` : ''}`;
   };
 
   // Group entries by project
@@ -180,10 +184,9 @@ export const InvoiceCreationDialog = ({
     setInvoiceHeader(initialTexts?.header || `IT-Dienstleistungen ${monthYear}`);
     setHeadText(initialTexts?.headText || `Sehr geehrte Damen und Herren,\n\nvielen Dank für Ihren Auftrag und das damit verbundene Vertrauen!\n\nHiermit stelle ich Ihnen die folgenden Leistungen in Rechnung:`);
 
-    // Default footer with payment terms and due date
-    const paymentTermsDays = customer.paymentTermsDays || 14;
-    const dueDate = calculateDueDate();
-    setFootText(`Zahlungsbedingungen: Zahlung innerhalb von ${paymentTermsDays} Tagen ab Rechnungseingang ohne Abzüge.\nBitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer auf das unten angegebene Konto.\n\nDer Rechnungsbetrag ist zum ${dueDate} fällig.`);
+    // Fußtext OHNE Zahlungsziel: sevDesk druckt Zahlungsziel/Fälligkeit aus
+    // timeToPay selbst auf die Rechnung (vorher stand es doppelt drauf).
+    setFootText(withGreeting('Bitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer auf das unten angegebene Konto.\n\nVielen Dank für die gute Zusammenarbeit.'));
 
     // Load pending expenses for this customer
     loadPendingExpenses();
@@ -304,7 +307,7 @@ export const InvoiceCreationDialog = ({
       if (response.success && response.data) {
         setInvoiceHeader(response.data.header);
         setHeadText(response.data.headText);
-        setFootText(response.data.footText);
+        setFootText(withGreeting(response.data.footText));
 
         // Apply AI-generated position texts if available
         if (response.data.positionTexts && response.data.positionTexts.length > 0) {

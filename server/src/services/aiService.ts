@@ -1227,7 +1227,7 @@ Erstelle folgende Texte im JSON-Format:
 {
   "header": "Kurzer Betreff für die Rechnung (z.B. 'IT-Dienstleistungen November 2024')",
   "headText": "Einleitungstext der Rechnung (1-2 Sätze)",
-  "footText": "Schlusstext mit Dank (1 Satz)",
+  "footText": "Schlusstext mit Dank (1 Satz, OHNE Zahlungsziel/Fälligkeitsdatum – das druckt sevDesk selbst; OHNE Grußformel – wird automatisch angehängt)",
   "positionTexts": ["Verbesserter Text für Position 1", "Text für Position 2", ...]
 }
 
