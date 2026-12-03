@@ -53,6 +53,12 @@ export interface SSEEvent {
 
 const clients = new Map<string, SSEClient>();
 
+// Maximale Lebensdauer einer Verbindung: danach beendet der Server sie, der
+// Client verbindet sich nach ~2 s neu. Grund: Ältere Service Worker fangen die
+// Verbindung ab und warten auf ihr Ende — solange sie offen ist, kann eine neue
+// App-Version nicht übernehmen („Jetzt aktualisieren“ hing, 03.12.).
+const MAX_CONNECTION_MS = 60_000;
+
 // Heartbeat interval (30 seconds)
 const HEARTBEAT_INTERVAL = 30000;
 
@@ -216,15 +222,21 @@ router.get('/events', async (req, res) => {
   };
   clients.set(clientId, client);
 
-  logger.info(`[SSE] Client ${clientId} connected (total: ${clients.size})`);
+  logger.debug(`[SSE] Client ${clientId} connected (total: ${clients.size})`);
 
   // Send initial connection event
   res.write(`event: connected\ndata: ${JSON.stringify({ clientId, timestamp: new Date().toISOString() })}\n\n`);
 
+  const lifetime = setTimeout(() => {
+    clients.delete(clientId);
+    res.end();
+  }, MAX_CONNECTION_MS);
+
   // Handle client disconnect
   req.on('close', () => {
+    clearTimeout(lifetime);
     clients.delete(clientId);
-    logger.info(`[SSE] Client ${clientId} disconnected (total: ${clients.size})`);
+    logger.debug(`[SSE] Client ${clientId} disconnected (total: ${clients.size})`);
   });
 
   // Keep connection alive (handled by heartbeat interval)
