@@ -55,6 +55,11 @@ function normalizeInvoiceMime(contentType: string | undefined, filename: string 
 // PDF to image conversion for Vision API
 import { pdf } from 'pdf-to-img';
 
+/** Null-Zeichen entfernen (Postgres-TEXT verträgt kein 0x00). */
+function stripNul<T>(value: T): T {
+  return (typeof value === 'string' ? value.replace(/\u0000/g, '') : value) as T;
+}
+
 // Interface for invoice line items (for MSP rebilling)
 export interface InvoiceLineItem {
   position: number | null;        // Position number on invoice
@@ -1420,7 +1425,7 @@ class InvoiceProcessorService {
 
       // Extract text from PDF
       const pdfData = await pdfParse(fileBuffer);
-      const rawText = pdfData.text;
+      const rawText = stripNul(pdfData.text || '');
       logger.info('PDF text length:', rawText?.length || 0);
       logger.info('PDF text preview:', rawText?.substring(0, 500));
 
@@ -1543,7 +1548,9 @@ class InvoiceProcessorService {
       extracted.bic,
       extracted.paymentMethod,
     ].filter(Boolean).join(' ');
-    const fullText = [structuredParts, cappedRaw].filter(Boolean).join('\n');
+    // PDF-Text enthält mitunter Null-Zeichen – Postgres lehnt die ganze Zeile ab
+    // („invalid byte sequence for encoding UTF8: 0x00“) und die Auslese ginge verloren
+    const fullText = stripNul([structuredParts, cappedRaw].filter(Boolean).join('\n'));
     try {
       await query(
         `UPDATE processed_invoices SET
@@ -1568,11 +1575,11 @@ class InvoiceProcessorService {
          WHERE id = $18`,
         [
           fullText,
-          extracted.supplierName,
-          extracted.supplierAddress,
-          extracted.taxId,
-          extracted.invoiceNumber,
-          extracted.customerNumber,
+          stripNul(extracted.supplierName),
+          stripNul(extracted.supplierAddress),
+          stripNul(extracted.taxId),
+          stripNul(extracted.invoiceNumber),
+          stripNul(extracted.customerNumber),
           extracted.invoiceDate,
           extracted.dueDate,
           extracted.netAmount,
@@ -1580,9 +1587,9 @@ class InvoiceProcessorService {
           extracted.vatAmount,
           extracted.vatRate,
           extracted.currency,
-          extracted.iban,
-          extracted.bic,
-          extracted.paymentMethod,
+          stripNul(extracted.iban),
+          stripNul(extracted.bic),
+          stripNul(extracted.paymentMethod),
           extracted.confidence,
           processedInvoiceId,
         ]

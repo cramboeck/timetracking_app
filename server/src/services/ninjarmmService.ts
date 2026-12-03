@@ -601,23 +601,18 @@ export async function getDeviceWithDetails(userId: string, deviceId: number): Pr
 
     console.log(`Got basic device info for ${deviceId}, fetching additional details...`);
 
-    // Get additional details in parallel
-    const [osInfo, systemInfo, processors, memory, disks, networkInterfaces] = await Promise.all([
-      ninjaFetch(config, `/device/${deviceId}/os`).catch((e) => { console.log(`OS info fetch failed: ${e.message}`); return null; }),
-      ninjaFetch(config, `/device/${deviceId}/system`).catch((e) => { console.log(`System info fetch failed: ${e.message}`); return null; }),
+    // Zusatzdaten parallel. /device/{id}/os und /system gibt es in der Public
+    // API nicht (immer 404) — Betriebssystem/System stecken bereits im Gerät
+    // bzw. in den beim Sync gespeicherten devices-detailed-Daten.
+    const [processors, disks, networkInterfaces] = await Promise.all([
       ninjaFetch(config, `/device/${deviceId}/processors`).catch((e) => { console.log(`Processors fetch failed: ${e.message}`); return []; }),
-      ninjaFetch(config, `/device/${deviceId}/os/patches`).catch(() => null).then(() =>
-        // Try to get memory from system info or a separate endpoint
-        ninjaFetch(config, `/device/${deviceId}/software`).catch(() => null)
-      ).catch(() => null),
       ninjaFetch(config, `/device/${deviceId}/disks`).catch((e) => { console.log(`Disks fetch failed: ${e.message}`); return []; }),
       ninjaFetch(config, `/device/${deviceId}/network-interfaces`).catch((e) => { console.log(`Network interfaces fetch failed: ${e.message}`); return []; }),
     ]);
-
-    console.log(`Device ${deviceId} details: os=${JSON.stringify(osInfo)}, system=${JSON.stringify(systemInfo)}, processors=${JSON.stringify(processors)}`);
-
-    // Memory is often in systemInfo for NinjaRMM
-    const memoryInfo = systemInfo?.memory || systemInfo?.ram || { capacity: systemInfo?.totalPhysicalMemory };
+    const osInfo = (device as { os?: unknown }).os ?? null;
+    const systemInfo = (device as { system?: Record<string, unknown> }).system ?? null;
+    const memoryInfo = (device as { memory?: unknown }).memory
+      ?? (systemInfo?.totalPhysicalMemory ? { capacity: systemInfo.totalPhysicalMemory } : undefined);
 
     return {
       ...device,

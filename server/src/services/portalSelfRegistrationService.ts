@@ -44,6 +44,26 @@ function normalizeName(name: string): string {
   return name.replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
+/** Grund für das Server-Log (nie an den Browser): hilft beim Einrichten. */
+async function explainRejection(domain: string): Promise<string> {
+  if (isFreemailDomain(domain)) return 'öffentlicher Mail-Anbieter';
+  const r = await pool.query(
+    `SELECT ced.allow_self_registration, c.name, c.deleted_at
+       FROM customer_email_domains ced
+       LEFT JOIN customers c ON c.id = ced.customer_id
+      WHERE LOWER(TRIM(ced.domain)) = $1`,
+    [domain]
+  );
+  if (r.rows.length === 0) return 'Domain bei keinem Kunden hinterlegt (Kunde → „E-Mail-Domains verwalten“)';
+  const allowed = r.rows.filter(row => row.allow_self_registration === true);
+  if (allowed.length === 0) {
+    return `bei ${r.rows.map(row => `„${row.name ?? '?'}“`).join(', ')} hinterlegt, aber Schalter „Selbstregistrierung“ ist aus`;
+  }
+  const active = allowed.filter(row => !row.deleted_at);
+  if (active.length === 0) return `freigegeben bei ${allowed.map(row => `„${row.name ?? '?'}“`).join(', ')}, Kunde ist aber gelöscht`;
+  return `bei mehreren Kunden freigegeben (${active.map(row => `„${row.name}“`).join(', ')}) – Zuordnung nicht eindeutig`;
+}
+
 /** Freigegebene Domain → genau ein Kunde. Mehrdeutig oder nicht freigegeben → null. */
 async function findTrustedDomain(domain: string): Promise<TrustedDomain | null> {
   if (isFreemailDomain(domain)) return null;
@@ -51,7 +71,7 @@ async function findTrustedDomain(domain: string): Promise<TrustedDomain | null> 
     `SELECT ced.id, ced.domain, ced.customer_id, ced.organization_id, ced.created_by, c.name AS customer_name
        FROM customer_email_domains ced
        JOIN customers c ON c.id = ced.customer_id AND c.deleted_at IS NULL
-      WHERE LOWER(ced.domain) = $1 AND ced.allow_self_registration = true
+      WHERE LOWER(TRIM(ced.domain)) = $1 AND ced.allow_self_registration = true
       LIMIT 2`,
     [domain]
   );
@@ -105,7 +125,7 @@ export async function requestRegistration(rawEmail: string, rawName: string): Pr
 
   const trusted = await findTrustedDomain(domain);
   if (!trusted) {
-    logger.info(`🔐 Portal-Selbstregistrierung abgelehnt: Domain @${domain} nicht freigegeben`);
+    logger.info(`🔐 Portal-Selbstregistrierung abgelehnt: @${domain} – ${await explainRejection(domain)}`);
     return 'not_allowed';
   }
 
@@ -147,7 +167,7 @@ export async function checkRegistrationToken(token: string): Promise<Registratio
   if (!data) return { ok: false, error: 'Der Link ist ungültig oder abgelaufen. Bitte fordern Sie einen neuen an.' };
   const trusted = await findTrustedDomainById(data.domainId);
   // Domain inzwischen gesperrt oder Adresse passt nicht mehr dazu
-  if (!trusted || emailDomainOf(data.email) !== trusted.domain.toLowerCase()) {
+  if (!trusted || emailDomainOf(data.email) !== trusted.domain.trim().toLowerCase()) {
     return { ok: false, error: 'Für diese Adresse ist die Registrierung nicht (mehr) freigeschaltet. Bitte wenden Sie sich an support@ramboeck-it.com.' };
   }
   if (await existingPortalUser(trusted.organizationId, data.email)) {
@@ -168,7 +188,7 @@ export async function completeRegistration(token: string, password: string): Pro
   const data = verifyRegistrationToken(token);
   if (!data) return { ok: false, error: 'Der Link ist ungültig oder abgelaufen. Bitte fordern Sie einen neuen an.' };
   const trusted = await findTrustedDomainById(data.domainId);
-  if (!trusted || emailDomainOf(data.email) !== trusted.domain.toLowerCase()) {
+  if (!trusted || emailDomainOf(data.email) !== trusted.domain.trim().toLowerCase()) {
     return { ok: false, error: 'Für diese Adresse ist die Registrierung nicht (mehr) freigeschaltet.' };
   }
 

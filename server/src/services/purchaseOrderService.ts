@@ -535,7 +535,7 @@ export async function processOrderMailbox(
             const buf = Buffer.from(a.contentBytes, 'base64');
             try {
               const pdf = await pdfParse(buf);
-              const t = String(pdf.text || '').trim();
+              const t = String(pdf.text || '').replace(/\u0000/g, '').trim();
               if (t.length >= 80) documentText += `\n\n${t.slice(0, 12000)}`;
               else scannedPdfs.push(buf); // keine Textebene → Scan
             } catch { scannedPdfs.push(buf); }
@@ -688,7 +688,7 @@ export async function ingestOrderDocument(
   let usedImages = false;
   const isPdf = input.mime === 'application/pdf' || /\.pdf$/i.test(input.filename);
   if (isPdf) {
-    try { text = String((await pdfParse(input.buffer)).text || '').trim(); } catch { text = ''; }
+    try { text = String((await pdfParse(input.buffer)).text || '').replace(/\u0000/g, '').trim(); } catch { text = ''; }
     if (text.length >= 80) ai = await aiExtract(organizationId, text);
     if (!ai?.lines?.length) {
       const imgs = await pdfPagesAsImages([input.buffer]);
