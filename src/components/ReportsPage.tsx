@@ -16,6 +16,7 @@ import { TimeEntryChangeLog } from './TimeEntryChangeLog';
 import { TimeEntry, Project, Customer, Activity } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { absenceRequestsApi } from '../services/api';
+import { accessRole, isOrgAdminRole } from '../utils/orgRoles';
 
 type ReportTab = 'customer' | 'internal' | 'absences' | 'team' | 'team-absences' | 'attendance' | 'requests' | 'changes';
 
@@ -46,7 +47,8 @@ export const ReportsPage = ({
   };
 
   // Check if user is admin
-  const isAdmin = currentUser?.role === 'admin';
+  // Team-/HR-Auswertungen: nur Admin/Owner der Organisation (wie der Server)
+  const isAdmin = isOrgAdminRole(accessRole(currentUser));
 
   // Offene Urlaubsanträge als Badge am „Anträge"-Tab (nur Admins)
   const pendingRequestsQuery = useQuery({

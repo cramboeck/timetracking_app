@@ -20,6 +20,7 @@ import { AssetTypeIcon, WarrantyLabel, fieldClasses, statusBadgeClass, warrantyD
 import { AssetDialog } from './AssetDialog';
 import { AssetDetail } from './AssetDetail';
 import { exportAssetsCsv } from './assetExport';
+import { accessRole, isOrgAdminRole } from '../../utils/orgRoles';
 
 // Schwere Bausteine (jsPDF/QR, xlsx, Kamera-Erkennung) erst bei Bedarf laden
 const LabelPrintDialog = lazy(() => import('./LabelPrintDialog').then(m => ({ default: m.LabelPrintDialog })));
@@ -47,7 +48,7 @@ const STATUS_FILTERS: { value: '' | AssetStatus | 'all'; label: string }[] = [
 
 export const AssetsView = ({ customerId, embedded = false }: AssetsViewProps) => {
   const { currentUser } = useAuth();
-  const isAdmin = currentUser?.role === 'admin';
+  const isAdmin = isOrgAdminRole(accessRole(currentUser));
   const showToast = useToast();
   const queryClient = useQueryClient();
 

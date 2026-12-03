@@ -5,6 +5,8 @@ import { purchaseOrdersApi, type IgnoredOrderMail } from '../services/api';
 import { Modal } from './Modal';
 import { Button } from './ui/Button';
 import { useConfirm, useToast } from '../contexts/UIContext';
+import { useAuth } from '../contexts/AuthContext';
+import { accessRole, isOrgAdminRole } from '../utils/orgRoles';
 
 /**
  * Werkzeuge rund um das Bestell-Postfach (Erkennung v2):
@@ -87,6 +89,9 @@ export const OrderMailboxFooter = () => {
     staleTime: 60_000,
   });
   const ignored = ignoredQuery.data ?? [];
+  // Zurücksetzen löscht Mail-Vorgänge — nur Admin/Owner (Server prüft ebenso)
+  const { currentUser } = useAuth();
+  const canReset = isOrgAdminRole(accessRole(currentUser));
 
   const resetMutation = useMutation({
     mutationFn: () => purchaseOrdersApi.reset(30),
@@ -125,10 +130,12 @@ export const OrderMailboxFooter = () => {
           <MailX size={14} />
           {ignored.length === 0 ? 'Keine aussortierten Mails' : `${ignored.length} Mail${ignored.length === 1 ? '' : 's'} nicht als Bestellung erkannt – ansehen`}
         </button>
+{canReset && (
         <button type="button" onClick={askReset} disabled={resetMutation.isPending || status?.running} data-testid="reset-orders"
           className="inline-flex items-center gap-1.5 text-gray-500 dark:text-dark-400 hover:text-red-600 disabled:opacity-60 text-left">
           <RotateCcw size={14} /> Zurücksetzen & neu einlesen…
         </button>
+        )}
       </div>
 
       <Modal isOpen={open} onClose={() => setOpen(false)} title="Nicht als Bestellung erkannt" maxWidth="2xl">

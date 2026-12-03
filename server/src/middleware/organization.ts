@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { query } from '../config/database';
+import { type OrgRole, type OrgRequirement, orgRoleSatisfies } from '../utils/orgRoles';
+export type { OrgRole, OrgRequirement } from '../utils/orgRoles';
 
 // Extended request interface with organization info
 export interface OrganizationRequest extends Request {
@@ -14,7 +16,7 @@ export interface OrganizationRequest extends Request {
     id: string;
     name: string;
     slug: string;
-    role: 'owner' | 'admin' | 'member' | 'viewer';
+    role: OrgRole;
   };
 }
 
@@ -105,19 +107,17 @@ export async function getUserOrganizationId(userId: string): Promise<string | nu
 }
 
 /**
- * Check if user has at least the specified role in their organization
+ * Prüft die Rolle in der Organisation. Hierarchie viewer < member < admin < owner;
+ * „finance“ ist eine Fähigkeit (owner, admin, Buchhaltung) — siehe utils/orgRoles.
  */
-export function hasOrgRole(req: OrganizationRequest, minRole: 'viewer' | 'member' | 'admin' | 'owner'): boolean {
-  const roleHierarchy = { viewer: 0, member: 1, admin: 2, owner: 3 };
-  const userRoleLevel = roleHierarchy[req.organization.role] || 0;
-  const requiredLevel = roleHierarchy[minRole] || 0;
-  return userRoleLevel >= requiredLevel;
+export function hasOrgRole(req: OrganizationRequest, minRole: OrgRequirement): boolean {
+  return orgRoleSatisfies(req.organization.role, minRole);
 }
 
 /**
  * Middleware to require minimum organization role
  */
-export function requireOrgRole(minRole: 'viewer' | 'member' | 'admin' | 'owner') {
+export function requireOrgRole(minRole: OrgRequirement) {
   return (req: Request, res: Response, next: NextFunction) => {
     const orgReq = req as OrganizationRequest;
 
@@ -128,7 +128,9 @@ export function requireOrgRole(minRole: 'viewer' | 'member' | 'admin' | 'owner')
     if (!hasOrgRole(orgReq, minRole)) {
       return res.status(403).json({
         success: false,
-        error: `Requires at least ${minRole} role in organization`
+        error: minRole === 'finance'
+          ? 'Dafür ist die Rolle Buchhaltung, Admin oder Owner nötig.'
+          : `Requires at least ${minRole} role in organization`
       });
     }
 

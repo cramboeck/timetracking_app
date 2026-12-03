@@ -5,6 +5,7 @@ import { query } from '../config/database';
 import { customerMatchingService } from './customerMatchingService';
 import { classifyLineItemType } from './lineItemClassifier';
 import { logger } from '../utils/logger';
+import { resolveIntegrationOwner } from './integrationOwner';
 
 /**
  * Infinigate Reseller API Integration.
@@ -34,11 +35,18 @@ export interface InfinigateConfig {
   lastSyncAt: Date | null;
 }
 
+/**
+ * Konfiguration der ORGANISATION des Benutzers: eigene Zeile, sonst die des
+ * Org-Eigentümers der Anbindung (siehe integrationOwner) — so arbeiten alle
+ * mit Finanzrechten mit demselben Infinigate-Zugang. Bearbeiter-Mails bei
+ * Annahme/Ablehnung bleiben die der handelnden Person.
+ */
 export async function getConfig(userId: string): Promise<InfinigateConfig | null> {
+  const ownerId = await resolveIntegrationOwner('infinigate_config', userId);
   const result = await query(
     `SELECT user_id, client_id, client_secret, api_key, environment, auto_sync, last_sync_at
      FROM infinigate_config WHERE user_id = $1`,
-    [userId]
+    [ownerId]
   );
   if (result.rows.length === 0) return null;
   const row = result.rows[0];
@@ -917,7 +925,7 @@ export async function resyncInvoices(userId: string): Promise<InfinigateSyncResu
      RETURNING pi.id`,
     [organizationId]
   );
-  await query('UPDATE infinigate_config SET last_sync_at = NULL WHERE user_id = $1', [userId]);
+  await query('UPDATE infinigate_config SET last_sync_at = NULL WHERE user_id = $1', [await resolveIntegrationOwner('infinigate_config', userId)]);
   logger.info(`Infinigate-Resync: ${deleted.rows.length} unbearbeitete Belege entfernt, Sync startet neu`);
 
   const result = await syncInvoices(userId);
@@ -1230,7 +1238,7 @@ export async function syncInvoices(userId: string): Promise<InfinigateSyncResult
     }
   }
 
-  await query('UPDATE infinigate_config SET last_sync_at = NOW() WHERE user_id = $1', [userId]);
+  await query('UPDATE infinigate_config SET last_sync_at = NOW() WHERE user_id = $1', [await resolveIntegrationOwner('infinigate_config', userId)]);
 
   logger.info(
     `Infinigate-Sync User ${userId}: ${result.invoicesImported}/${result.invoicesFetched} Rechnungen importiert, ` +

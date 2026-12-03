@@ -11,6 +11,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useFeatures } from '../contexts/FeaturesContext';
 import { ticketsApi } from '../services/api';
 import { Ticket, TicketStatus, Customer, Project } from '../types';
+import { accessRole } from '../utils/orgRoles';
 
 // LocalStorage key for command history
 const COMMAND_HISTORY_KEY = 'command_palette_history';
@@ -260,7 +261,7 @@ export const CommandPalette = ({
   // Rollen-Gating: nur Befehle anbieten, deren Ziel-View erlaubt ist
   const { currentUser } = useAuth();
   const { hasFeature, hasPackage } = useFeatures();
-  const allowedCommands = COMMANDS.filter(cmd => isSubViewAllowed(cmd.subView, currentUser?.role, hasPackage));
+  const allowedCommands = COMMANDS.filter(cmd => isSubViewAllowed(cmd.subView, accessRole(currentUser), hasPackage));
 
   const trimmedQuery = query.trim();
   const isSearching = trimmedQuery.length >= MIN_SEARCH_CHARS;
@@ -268,7 +269,7 @@ export const CommandPalette = ({
   // ─── Globale Suche ─────────────────────────────────────────────────────────
   const ticketSearchEnabled =
     isOpen && isSearching && !!onOpenTicket &&
-    hasFeature('tickets') && isSubViewAllowed('tickets', currentUser?.role) &&
+    hasFeature('tickets') && isSubViewAllowed('tickets', accessRole(currentUser)) &&
     debouncedQuery.length >= MIN_SEARCH_CHARS;
 
   const { data: ticketData, isFetching: ticketsLoading } = useQuery({
@@ -279,7 +280,7 @@ export const CommandPalette = ({
   });
   const ticketResults: Ticket[] = ticketSearchEnabled ? (ticketData?.data ?? []).slice(0, MAX_RESULTS_PER_SECTION) : [];
 
-  const customersAllowed = !!onOpenCustomer && isSubViewAllowed('customers', currentUser?.role);
+  const customersAllowed = !!onOpenCustomer && isSubViewAllowed('customers', accessRole(currentUser));
   const customerById = useMemo(() => new Map(customers.map(c => [c.id, c])), [customers]);
 
   const customerResults: Customer[] = useMemo(() => {

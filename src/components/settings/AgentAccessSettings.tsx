@@ -15,7 +15,7 @@ import { API_BASE_URL } from '../../services/api/base';
  * die gewählten Stufen, die freigegebenen Endpunkte und ein Ablaufdatum.
  */
 interface Props {
-  orgRole?: 'owner' | 'admin' | 'member' | 'viewer' | string;
+  orgRole?: 'owner' | 'admin' | 'finance' | 'member' | 'viewer' | string;
 }
 
 const field = 'w-full px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-dark-200 border border-gray-200 dark:border-dark-border text-gray-900 dark:text-white text-sm focus:outline-none focus:bg-white dark:focus:bg-dark-100 focus:border-accent-primary focus:ring-4 focus:ring-accent-primary/15';

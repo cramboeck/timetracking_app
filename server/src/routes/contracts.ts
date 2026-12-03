@@ -5,6 +5,7 @@ import { attachOrganization, OrganizationRequest, requireOrgRole } from '../midd
 import { validate } from '../middleware/validation';
 import * as contractService from '../services/contractService';
 import { runContractHoursJobForOrganization, getContractHoursJobStatus } from '../jobs/contractHoursCron';
+import { hasFinanceAccess } from '../utils/orgRoles';
 
 const router = express.Router();
 
@@ -13,7 +14,7 @@ const router = express.Router();
 // Stunden und SLA-Zeiten bleiben sichtbar — die braucht der Support).
 function stripPricesForNonAdmins<T extends object>(req: AuthRequest, contracts: T[]): T[] {
   const role = (req as unknown as OrganizationRequest).organization?.role;
-  if (role === 'admin' || role === 'owner') return contracts;
+  if (hasFinanceAccess(role)) return contracts;
   return contracts.map(c => ({ ...c, basePrice: null, hourlyRate: null, overageRate: null }));
 }
 

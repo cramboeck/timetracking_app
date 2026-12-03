@@ -2,6 +2,8 @@ import { useEffect } from 'react';
 import { Building, Users2, UserPlus, Shield, Copy, Trash2, Plus } from 'lucide-react';
 import { useTeam } from '../../contexts/TeamContext';
 import { useAuth } from '../../contexts/AuthContext';
+import { ASSIGNABLE_ORG_ROLES, ORG_ROLE_DESCRIPTIONS, ORG_ROLE_LABELS } from '../../utils/orgRoles';
+import type { OrgRole } from '../../types';
 
 export const TeamSettings = () => {
   const { currentUser } = useAuth();
@@ -93,6 +95,8 @@ export const TeamSettings = () => {
                   <span className={`flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium ${
                     member.role === 'owner'
                       ? 'bg-accent-lighter dark:bg-accent-primary/20 text-accent-primary dark:text-accent-primary'
+                      : member.role === 'finance'
+                      ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300'
                       : member.role === 'admin'
                       ? 'bg-accent-lighter dark:bg-accent-primary/30 text-accent-primary dark:text-accent-primary'
                       : member.role === 'viewer'
@@ -100,7 +104,7 @@ export const TeamSettings = () => {
                       : 'bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400'
                   }`}>
                     <Shield size={12} />
-                    {member.role === 'owner' ? 'Owner' : member.role === 'admin' ? 'Admin' : member.role === 'viewer' ? 'Viewer' : 'Mitglied'}
+                    {ORG_ROLE_LABELS[member.role as OrgRole] ?? 'Mitglied'}
                   </span>
 
                   {/* Actions for admins/owners (can't modify owner or self) */}
@@ -110,12 +114,14 @@ export const TeamSettings = () => {
                     <div className="flex gap-1">
                       <select
                         value={member.role}
-                        onChange={(e) => updateMemberRole(member.id, e.target.value as 'admin' | 'member' | 'viewer')}
-                        className="text-xs px-2 py-1 border border-gray-300 dark:border-dark-200 rounded bg-white dark:bg-dark-100 text-gray-700 dark:text-dark-500"
+                        onChange={(e) => updateMemberRole(member.id, e.target.value as 'admin' | 'finance' | 'member' | 'viewer')}
+                        title={ORG_ROLE_DESCRIPTIONS[member.role as OrgRole]}
+                        aria-label={`Rolle von ${member.email}`}
+                        className="text-xs px-2 py-1 border border-gray-300 dark:border-dark-border rounded bg-white dark:bg-dark-100 text-gray-700 dark:text-dark-500"
                       >
-                        <option value="admin">Admin</option>
-                        <option value="member">Mitglied</option>
-                        <option value="viewer">Viewer</option>
+                        {ASSIGNABLE_ORG_ROLES.map(r => (
+                          <option key={r} value={r}>{ORG_ROLE_LABELS[r]}</option>
+                        ))}
                       </select>
                       <button
                         onClick={() => removeMember(member.id)}
@@ -132,6 +138,25 @@ export const TeamSettings = () => {
           )}
         </div>
       </div>
+
+      {/* Was darf welche Rolle? */}
+      <details className="bg-white dark:bg-dark-100 rounded-lg border border-gray-200 dark:border-dark-border p-4 group" data-testid="role-legend">
+        <summary className="cursor-pointer text-sm font-medium text-gray-900 dark:text-white flex items-center gap-2">
+          <Shield size={16} className="text-accent-primary" /> Was darf welche Rolle?
+        </summary>
+        <dl className="mt-3 space-y-2 text-sm">
+          {(['owner', ...ASSIGNABLE_ORG_ROLES] as OrgRole[]).map(r => (
+            <div key={r} className="grid grid-cols-1 sm:grid-cols-[8rem_1fr] gap-x-3">
+              <dt className="font-medium text-gray-900 dark:text-white">{ORG_ROLE_LABELS[r]}</dt>
+              <dd className="text-gray-600 dark:text-dark-400">{ORG_ROLE_DESCRIPTIONS[r]}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-3 text-xs text-gray-500 dark:text-dark-400">
+          Finanzen und CRM brauchen zusätzlich das Paket „Business“ für die Person (Adminportal → Features).
+          Die Rolle im Adminportal (User/Admin) ist davon unabhängig und nur für den Betrieb der Plattform gedacht.
+        </p>
+      </details>
 
       {/* Team Invitations (only for owners/admins) */}
       {(currentOrganization?.user_role === 'owner' || currentOrganization?.user_role === 'admin') && (
@@ -161,12 +186,12 @@ export const TeamSettings = () => {
               />
               <select
                 value={newInvitationRole}
-                onChange={(e) => setNewInvitationRole(e.target.value as 'admin' | 'member' | 'viewer')}
+                onChange={(e) => setNewInvitationRole(e.target.value as 'admin' | 'finance' | 'member' | 'viewer')}
                 className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-dark-200 border border-gray-200 dark:border-dark-border text-sm text-gray-900 dark:text-white transition-all duration-150 hover:border-gray-300 dark:hover:border-dark-400/40 focus:outline-none focus:border-accent-primary focus:ring-4 focus:ring-accent-primary/15"
               >
-                <option value="member">Mitglied</option>
-                <option value="admin">Admin</option>
-                <option value="viewer">Viewer (nur lesen)</option>
+                {ASSIGNABLE_ORG_ROLES.map(r => (
+                  <option key={r} value={r}>{ORG_ROLE_LABELS[r]}</option>
+                ))}
               </select>
               <button
                 onClick={createInvitation}
@@ -224,17 +249,19 @@ export const TeamSettings = () => {
                         {invitation.email}
                       </span>
                       <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                        invitation.role === 'admin'
+                        invitation.role === 'finance'
+                          ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300'
+                          : invitation.role === 'admin'
                           ? 'bg-accent-lighter dark:bg-accent-primary/30 text-accent-primary dark:text-accent-primary'
                           : invitation.role === 'viewer'
                           ? 'bg-gray-100 dark:bg-dark-200 text-gray-500 dark:text-dark-400'
                           : 'bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400'
                       }`}>
-                        {invitation.role === 'admin' ? 'Admin' : invitation.role === 'viewer' ? 'Viewer' : 'Mitglied'}
+                        {ORG_ROLE_LABELS[invitation.role as OrgRole] ?? 'Mitglied'}
                       </span>
                     </div>
                     <p className="text-xs text-gray-500 dark:text-dark-400">
-                      Gultig bis {new Date(invitation.expires_at).toLocaleDateString('de-DE')}
+                      Gültig bis {new Date(invitation.expires_at).toLocaleDateString('de-DE')}
                     </p>
                   </div>
                   <div className="flex gap-2">

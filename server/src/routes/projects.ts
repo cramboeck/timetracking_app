@@ -6,6 +6,7 @@ import { auditLog } from '../services/auditLog';
 import { z } from 'zod';
 import { validate } from '../middleware/validation';
 import { transformRow, transformRows } from '../utils/dbTransform';
+import { hasFinanceAccess } from '../utils/orgRoles';
 
 const router = Router();
 
@@ -47,8 +48,7 @@ router.get('/', authenticateToken, attachOrganization, async (req: AuthRequest, 
 
     // Stundensaetze sind Umsatzdaten — Nicht-Admins bekommen sie nicht
     // (fuers Zeiterfassen reicht der Projektname)
-    const role = orgReq.organization.role;
-    if (role !== 'admin' && role !== 'owner') {
+    if (!hasFinanceAccess(orgReq.organization.role)) {
       projects = projects.map((proj: Record<string, unknown>) => ({ ...proj, hourlyRate: null }));
     }
 

@@ -14,6 +14,7 @@ import { useFeatures } from '../contexts/FeaturesContext';
 import { useAuth } from '../contexts/AuthContext';
 import { microsoft365Api, agentApi } from '../services/api';
 import { Area, SubView, isAreaAllowed, getVisibleSubViews } from './AreaNavigation';
+import { accessRole, hasFinanceAccess } from '../utils/orgRoles';
 
 interface DesktopSidebarProps {
   currentArea: Area;
@@ -90,7 +91,9 @@ export const DesktopSidebar = ({
 }: DesktopSidebarProps) => {
   const { hasPackage } = useFeatures();
   const { currentUser } = useAuth();
+  // Systemrolle: nur fürs Adminportal. Menü/Rechte richten sich nach der Team-Rolle.
   const isAdmin = currentUser?.role === 'admin';
+  const role = accessRole(currentUser);
   const [collapsed, setCollapsed] = useState(() => {
     const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
     return saved === 'true';
@@ -125,7 +128,7 @@ export const DesktopSidebar = ({
     'personal',
     ...(hasPackage('support') ? ['support' as Area] : []),
     ...(hasPackage('business') ? ['crm' as Area, 'finanzen' as Area] : []),
-  ] as Area[]).filter(a => isAreaAllowed(a, currentUser?.role));
+  ] as Area[]).filter(a => isAreaAllowed(a, role));
 
   // Offene Beleg-Entwürfe als Badge am „Rechnungen"-Eintrag — Entwürfe
   // entstehen per Cron im Hintergrund und sollen sichtbar sein, ohne dass
@@ -133,7 +136,7 @@ export const DesktopSidebar = ({
   const invoiceDraftsQuery = useQuery({
     queryKey: ['invoices', 'draft-count'],
     queryFn: async () => (await microsoft365Api.getProcessedInvoices({ status: 'draft', limit: 1 })).total,
-    enabled: isAdmin && hasPackage('business'),
+    enabled: hasFinanceAccess(role) && hasPackage('business'),
     refetchInterval: 5 * 60_000,
     staleTime: 60_000,
   });
@@ -175,7 +178,7 @@ export const DesktopSidebar = ({
           const config = areaConfig[area];
           const AreaIcon = config.icon;
           const isAreaActive = currentArea === area;
-          const visibleSubViews = getVisibleSubViews(area, currentUser?.role, hasPackage);
+          const visibleSubViews = getVisibleSubViews(area, role, hasPackage);
           // Bereiche mit genau einem Unterpunkt (z.B. Dashboard -> Uebersicht)
           // als EIN klickbares Item rendern statt Header + redundantem Kind
           const singleSubView = visibleSubViews.length === 1;

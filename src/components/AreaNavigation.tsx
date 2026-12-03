@@ -11,6 +11,7 @@ import { useIsDesktop } from '../hooks/useMediaQuery';
 import { DesktopSidebar } from './DesktopSidebar';
 import { useFeatures, type PackageName } from '../contexts/FeaturesContext';
 import { useAuth } from '../contexts/AuthContext';
+import { accessRole, hasFinanceAccess, isOrgAdminRole } from '../utils/orgRoles';
 
 // Area definitions - New structure for market-ready product
 export type Area = 'dashboard' | 'arbeiten' | 'personal' | 'support' | 'crm' | 'finanzen';
@@ -120,12 +121,14 @@ const areaConfig = {
 // die UI-Schicht ("nur sehen, was man darf").
 // ============================================================================
 
-// Bereiche, die Nicht-Admins komplett verborgen bleiben
-const ADMIN_ONLY_AREAS: Area[] = ['finanzen'];
+// Maßgeblich ist die Rolle in der ORGANISATION (owner/admin/finance/member/
+// viewer, siehe utils/orgRoles + accessRole) — dieselben Regeln wie im Server.
+// Finanzen: owner, admin und Buchhaltung (finance).
+const FINANCE_AREAS: Area[] = ['finanzen'];
 
-// Einzelne SubViews, die Nicht-Admins verborgen bleiben (Bereich selbst sichtbar)
+// Einzelne SubViews nur für Admin/Owner (Bereich selbst sichtbar)
 const ADMIN_ONLY_SUBVIEWS: SubView[] = [
-  'inbox',          // Firmen-E-Mail-Postfach (Rechnungseingang etc.)
+  'inbox',          // Firmen-E-Mail-Postfach (Support/Rechnungen)
   'crm-dashboard',  // Umsatz-/Pipeline-Kennzahlen
   'leads',
   'pipeline',
@@ -134,7 +137,7 @@ const ADMIN_ONLY_SUBVIEWS: SubView[] = [
 ];
 
 export const isAreaAllowed = (area: Area, role: string | undefined): boolean =>
-  role === 'admin' || !ADMIN_ONLY_AREAS.includes(area);
+  !FINANCE_AREAS.includes(area) || hasFinanceAccess(role);
 
 // SubViews, die zusätzlich ein Feature-Paket brauchen (Adminportal → Features)
 const PACKAGE_SUBVIEWS: Partial<Record<SubView, PackageName>> = {
@@ -152,7 +155,7 @@ export const isSubViewAllowed = (
 ): boolean => {
   const pkg = PACKAGE_SUBVIEWS[subView];
   if (pkg && hasPackage && !hasPackage(pkg)) return false;
-  if (role === 'admin') return true;
+  if (isOrgAdminRole(role)) return true;
   if (ADMIN_ONLY_SUBVIEWS.includes(subView)) return false;
   const area = getAreaFromSubView(subView);
   return isAreaAllowed(area, role);
@@ -170,7 +173,7 @@ export const AreaNavigation = ({
   const isDesktop = useIsDesktop();
   const { hasPackage } = useFeatures();
   const { currentUser } = useAuth();
-  const role = currentUser?.role;
+  const role = accessRole(currentUser);
 
   // Areas nach Paket UND Rolle filtern — dashboard/arbeiten immer sichtbar
   const visibleAreas: Area[] = ([

@@ -21,12 +21,12 @@ const updateOrgSchema = z.object({
 });
 
 const updateMemberRoleSchema = z.object({
-  role: z.enum(['admin', 'member', 'viewer']),
+  role: z.enum(['admin', 'finance', 'member', 'viewer']),
 });
 
 const inviteMemberSchema = z.object({
   email: z.string().email().max(200),
-  role: z.enum(['admin', 'member', 'viewer']).optional(),
+  role: z.enum(['admin', 'finance', 'member', 'viewer']).optional(),
 });
 
 // Helper function to generate a slug from a name
@@ -396,7 +396,7 @@ router.post('/:id/invitations', authenticateToken, validate(inviteMemberSchema),
     const { email, role = 'member' } = req.body;
     // Validation handled by Zod
 
-    if (!['admin', 'member', 'viewer'].includes(role)) {
+    if (!['admin', 'finance', 'member', 'viewer'].includes(role)) {
       return res.status(400).json({ success: false, error: 'Invalid role' });
     }
 

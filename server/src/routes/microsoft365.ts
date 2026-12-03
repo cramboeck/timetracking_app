@@ -162,7 +162,7 @@ router.use(authenticateToken);
 router.use(attachOrganization);
 
 // GET /api/microsoft365/config - Get Microsoft 365 config
-router.get('/config', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/config', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1343,7 +1343,7 @@ router.get('/tickets/:id/emails', requireOrgRole('member'), async (req: AuthRequ
 
 // POST /api/microsoft365/invoices/process - Process invoice mailbox
 // Set includeRead=true to also process already read emails (for re-processing after clear all)
-router.post('/invoices/process', requireOrgRole('admin'), validate(markProcessedSchema), async (req: AuthRequest, res: Response) => {
+router.post('/invoices/process', requireOrgRole('finance'), validate(markProcessedSchema), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1370,7 +1370,7 @@ router.post('/invoices/process', requireOrgRole('admin'), validate(markProcessed
 });
 
 // GET /api/microsoft365/invoices - Get processed invoices
-router.get('/invoices', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/invoices', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1404,7 +1404,7 @@ router.get('/invoices', requireOrgRole('admin'), async (req: AuthRequest, res: R
 // Mirrors the sevdesk_documents search pattern (German tsvector, prefix-match
 // per term). Searches email metadata + the PDF-extracted text that's stored
 // in processed_invoices.full_text by invoiceProcessorService.extractInvoiceData.
-router.get('/invoices/search', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/invoices/search', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1457,7 +1457,7 @@ router.post('/invoices/backfill-search', requireOrgRole('admin'), async (req: Au
 });
 
 // GET /api/microsoft365/invoices/:id/documents - Get documents for a processed invoice
-router.get('/invoices/:id/documents', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/invoices/:id/documents', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const processedInvoiceId = req.params.id;
 
@@ -1477,7 +1477,7 @@ router.get('/invoices/:id/documents', requireOrgRole('admin'), async (req: AuthR
 });
 
 // GET /api/microsoft365/documents/:id/download - Download a document file
-router.get('/documents/:id/download', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/documents/:id/download', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1558,7 +1558,7 @@ router.get('/documents/:id/download', requireOrgRole('admin'), async (req: AuthR
 });
 
 // POST /api/microsoft365/invoices/:id/retry - Retry processing a failed invoice
-router.post('/invoices/:id/retry', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/invoices/:id/retry', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1629,7 +1629,7 @@ router.delete('/invoices/all', requireOrgRole('admin'), async (req: AuthRequest,
 // POST /api/microsoft365/invoices/sync-sevdesk-vouchers - manueller
 // Trigger fuer den sevDesk-Voucher-Sync (laeuft sonst per Cron alle 30
 // Minuten). Admin-only.
-router.post('/invoices/sync-sevdesk-vouchers', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/invoices/sync-sevdesk-vouchers', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1645,7 +1645,7 @@ router.post('/invoices/sync-sevdesk-vouchers', requireOrgRole('admin'), async (r
 // hochladen, wird als Beleg mit source='manual' angelegt und sofort
 // extrahiert. Antwort enthaelt die fertig extrahierten Daten, sodass das
 // Frontend direkt das Bestaetigungs-Modal oeffnen kann.
-router.post('/invoices/upload', requireOrgRole('admin'), receiptUpload.single('file'), async (req: AuthRequest, res: Response) => {
+router.post('/invoices/upload', requireOrgRole('finance'), receiptUpload.single('file'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1676,7 +1676,7 @@ router.post('/invoices/upload', requireOrgRole('admin'), receiptUpload.single('f
 });
 
 // GET /api/microsoft365/invoices/:id/extract - Extract invoice data from PDF
-router.get('/invoices/:id/extract', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/invoices/:id/extract', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1719,7 +1719,7 @@ router.get('/invoices/:id/extract', requireOrgRole('admin'), async (req: AuthReq
 });
 
 // GET /api/microsoft365/invoices/due-radar - Faellige/ueberfaellige offene Belege
-router.get('/invoices/due-radar', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/invoices/due-radar', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const radar = await invoiceProcessorService.getDueRadar(orgReq.organization.id);
@@ -1736,7 +1736,7 @@ router.get('/invoices/due-radar', requireOrgRole('admin'), async (req: AuthReque
 const batchApproveSchema = z.object({
   ids: z.array(z.string().uuid()).min(1).max(20),
 });
-router.post('/invoices/batch-approve', requireOrgRole('admin'), validate(batchApproveSchema), async (req: AuthRequest, res: Response) => {
+router.post('/invoices/batch-approve', requireOrgRole('finance'), validate(batchApproveSchema), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1776,7 +1776,7 @@ router.post('/invoices/batch-approve', requireOrgRole('admin'), validate(batchAp
 });
 
 // POST /api/microsoft365/invoices/:id/approve - Approve a draft invoice
-router.post('/invoices/:id/approve', requireOrgRole('admin'), validate(finalizeVoucherSchema), async (req: AuthRequest, res: Response) => {
+router.post('/invoices/:id/approve', requireOrgRole('finance'), validate(finalizeVoucherSchema), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1809,7 +1809,7 @@ router.post('/invoices/:id/approve', requireOrgRole('admin'), validate(finalizeV
 });
 
 // POST /api/microsoft365/invoices/:id/revert - Revert processed invoice back to draft
-router.post('/invoices/:id/revert', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/invoices/:id/revert', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;
@@ -1835,7 +1835,7 @@ router.post('/invoices/:id/revert', requireOrgRole('admin'), async (req: AuthReq
 });
 
 // DELETE /api/microsoft365/invoices/:id - Delete a draft invoice
-router.delete('/invoices/:id', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.delete('/invoices/:id', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const orgReq = req as unknown as OrganizationRequest;
     const organizationId = orgReq.organization.id;

@@ -45,6 +45,7 @@ interface FinanzenProps {
 
 export const Finanzen = ({ view, onOpenCustomer }: FinanzenProps) => {
   const [billingEnabled, setBillingEnabled] = useState<boolean | null>(null);
+  const [blockedReason, setBlockedReason] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Check billing feature access
@@ -53,6 +54,7 @@ export const Finanzen = ({ view, onOpenCustomer }: FinanzenProps) => {
       try {
         const response = await sevdeskApi.getFeatureStatus();
         setBillingEnabled(response.data.billingEnabled);
+        setBlockedReason(response.data.billingBlockedReason ?? null);
       } catch {
         setBillingEnabled(false);
       } finally {
@@ -68,6 +70,22 @@ export const Finanzen = ({ view, onOpenCustomer }: FinanzenProps) => {
       <div className="p-4 md:p-6 max-w-6xl mx-auto">
         <div className="flex items-center justify-center h-64">
           <Loader2 className="animate-spin text-accent-primary" size={32} />
+        </div>
+      </div>
+    );
+  }
+
+  // Organisation hat Finanzen, aber dieser Person fehlt die Lizenz
+  if (!billingEnabled && blockedReason === 'package_missing') {
+    return (
+      <div className="p-4 md:p-6 max-w-2xl mx-auto">
+        <div className="rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-6 text-center" data-testid="finance-package-missing">
+          <Lock size={32} className="mx-auto mb-3 text-amber-600 dark:text-amber-400" />
+          <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Paket „Business“ fehlt</h2>
+          <p className="mt-2 text-sm text-gray-600 dark:text-dark-400">
+            Deine Rolle erlaubt Finanzen, aber das Paket „Business“ ist für dein Konto noch nicht freigeschaltet.
+            Bitte einen Admin, es im Adminportal unter Features → Business einzuschalten.
+          </p>
         </div>
       </div>
     );

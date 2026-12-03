@@ -63,6 +63,7 @@ import { notificationService } from './utils/notifications';
 import { toLocalDateString } from './utils/time';
 import { addPendingEntry } from './utils/offlineStorage';
 import { projectsApi, customersApi, activitiesApi, entriesApi, organizationsApi, assetToolsApi, SESSION_EXPIRED_EVENT } from './services/api';
+import { accessRole } from './utils/orgRoles';
 
 function App() {
   const { currentUser, isAuthenticated, isLoading, updateDarkMode } = useAuth();
@@ -94,7 +95,7 @@ function App() {
     if (!currentUser) return;
     // Paketprüfung erst, wenn die Features wirklich geladen sind (sonst
     // fliegt man beim Reload kurz aus /personal/vorschlaege raus)
-    if (!isSubViewAllowed(currentSubView, currentUser.role, featuresLoading ? undefined : hasPackage)) {
+    if (!isSubViewAllowed(currentSubView, accessRole(currentUser), featuresLoading ? undefined : hasPackage)) {
       navigateTo('dashboard', 'overview');
     }
   }, [currentUser, currentSubView, navigateTo, featuresLoading, hasPackage]);
@@ -1015,7 +1016,7 @@ function App() {
     currentSubView,
     onAreaChange: handleAreaChange,
     onSubViewChange: handleSubViewChange,
-    role: currentUser?.role,
+    role: accessRole(currentUser),
   });
 
   // FAB handlers

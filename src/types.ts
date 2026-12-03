@@ -110,6 +110,8 @@ export interface TeamInvitation {
 }
 
 export type UserRole = 'user' | 'admin';
+/** Rollen in der Organisation (Einstellungen → Team). 'finance' = Buchhaltung. */
+export type OrgRole = 'owner' | 'admin' | 'finance' | 'member' | 'viewer';
 
 export interface User {
   id: string;
@@ -117,7 +119,9 @@ export interface User {
   email: string;
   passwordHash: string;
   accountType: AccountType;
-  role: UserRole; // Admin or regular user
+  role: UserRole; // Systemrolle: nur fürs Adminportal (Betrieb der Plattform)
+  /** Rolle in der Organisation — entscheidet über Menü und Rechte in der App */
+  orgRole?: OrgRole | null;
   weeklyHours?: number; // Soll-Wochenstunden (Arbeitszeitkonto)
   organizationName?: string; // For business/team accounts
   customerNumber?: string; // User's customer number (e.g., RBF-000001)

@@ -11,7 +11,7 @@ interface TeamContextValue {
 
   // Invitation Form State
   newInvitationEmail: string;
-  newInvitationRole: 'admin' | 'member' | 'viewer';
+  newInvitationRole: 'admin' | 'finance' | 'member' | 'viewer';
   invitationLink: string | null;
   inviteLoading: boolean;
   inviteError: string | null;
@@ -24,12 +24,12 @@ interface TeamContextValue {
 
   // Actions
   setNewInvitationEmail: (email: string) => void;
-  setNewInvitationRole: (role: 'admin' | 'member' | 'viewer') => void;
+  setNewInvitationRole: (role: 'admin' | 'finance' | 'member' | 'viewer') => void;
   loadTeamData: () => Promise<void>;
   createInvitation: () => Promise<void>;
   copyInvitationLink: (link: string) => void;
   deleteInvitation: (invitationId: string) => Promise<void>;
-  updateMemberRole: (memberId: string, newRole: 'admin' | 'member' | 'viewer') => Promise<void>;
+  updateMemberRole: (memberId: string, newRole: 'admin' | 'finance' | 'member' | 'viewer') => Promise<void>;
   removeMember: (memberId: string) => Promise<void>;
 }
 
@@ -59,7 +59,7 @@ export const TeamProvider = ({ children }: TeamProviderProps) => {
 
   // Invitation Form State
   const [newInvitationEmail, setNewInvitationEmail] = useState('');
-  const [newInvitationRole, setNewInvitationRole] = useState<'admin' | 'member' | 'viewer'>('member');
+  const [newInvitationRole, setNewInvitationRole] = useState<'admin' | 'finance' | 'member' | 'viewer'>('member');
   const [invitationLink, setInvitationLink] = useState<string | null>(null);
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -165,7 +165,7 @@ export const TeamProvider = ({ children }: TeamProviderProps) => {
   }, [currentOrganization, showToast]);
 
   // Update member role
-  const updateMemberRole = useCallback(async (memberId: string, newRole: 'admin' | 'member' | 'viewer') => {
+  const updateMemberRole = useCallback(async (memberId: string, newRole: 'admin' | 'finance' | 'member' | 'viewer') => {
     if (!currentOrganization) return;
 
     try {

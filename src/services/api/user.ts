@@ -150,7 +150,7 @@ export interface OrganizationMember {
   id: string;
   organization_id: string;
   user_id: string;
-  role: 'owner' | 'admin' | 'member' | 'viewer';
+  role: 'owner' | 'admin' | 'finance' | 'member' | 'viewer';
   joined_at: string;
   username: string;
   email: string;
@@ -162,7 +162,7 @@ export interface OrganizationInvitation {
   id: string;
   organization_id: string;
   email: string;
-  role: 'admin' | 'member' | 'viewer';
+  role: 'admin' | 'finance' | 'member' | 'viewer';
   invitation_code: string;
   invited_by: string;
   invited_by_name?: string;
@@ -209,7 +209,7 @@ export const organizationsApi = {
   },
 
   // Update member role
-  updateMemberRole: async (orgId: string, memberId: string, role: 'admin' | 'member' | 'viewer'): Promise<{ success: boolean; data: OrganizationMember }> => {
+  updateMemberRole: async (orgId: string, memberId: string, role: 'admin' | 'finance' | 'member' | 'viewer'): Promise<{ success: boolean; data: OrganizationMember }> => {
     return authFetch(`/organizations/${orgId}/members/${memberId}`, {
       method: 'PUT',
       body: JSON.stringify({ role }),
@@ -229,7 +229,7 @@ export const organizationsApi = {
   },
 
   // Create invitation
-  createInvitation: async (orgId: string, email: string, role: 'admin' | 'member' | 'viewer' = 'member'): Promise<{ success: boolean; data: OrganizationInvitation; invitationLink: string; userAlreadyExists?: boolean; message?: string }> => {
+  createInvitation: async (orgId: string, email: string, role: 'admin' | 'finance' | 'member' | 'viewer' = 'member'): Promise<{ success: boolean; data: OrganizationInvitation; invitationLink: string; userAlreadyExists?: boolean; message?: string }> => {
     return authFetch(`/organizations/${orgId}/invitations`, {
       method: 'POST',
       body: JSON.stringify({ email, role }),

@@ -56,9 +56,19 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
+    // Rolle in der Organisation — DIE Grundlage für Menü und Rechte im Frontend
+    // (gleiche Auswahl wie attachOrganization: Owner-Org zuerst, sonst die älteste)
+    const org = await pool.query(
+      `SELECT om.role FROM organization_members om
+        WHERE om.user_id = $1
+        ORDER BY om.role = 'owner' DESC, om.joined_at ASC
+        LIMIT 1`,
+      [userId]
+    );
+
     res.json({
       success: true,
-      data: user
+      data: { ...user, orgRole: org.rows[0]?.role ?? null }
     });
   } catch (error) {
     console.error('Get user error:', error);

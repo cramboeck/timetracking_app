@@ -561,12 +561,12 @@ const createApiTokenSchema = z.object({
   expiresInDays: z.number().int().min(1).max(365).optional(),
 });
 
-type OrgRoleName = 'owner' | 'admin' | 'member' | 'viewer';
+type OrgRoleName = 'owner' | 'admin' | 'finance' | 'member' | 'viewer';
 async function primaryOrgRole(userId: string): Promise<{ orgId: string; role: OrgRoleName } | null> {
   const r = await pool.query(
     `SELECT organization_id, role FROM organization_members
       WHERE user_id = $1
-      ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, joined_at ASC NULLS LAST
+      ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'finance' THEN 2 WHEN 'member' THEN 3 ELSE 4 END, joined_at ASC NULLS LAST
       LIMIT 1`,
     [userId]
   ).catch(() => ({ rows: [] as { organization_id: string; role: OrgRoleName }[] }));

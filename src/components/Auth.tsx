@@ -8,6 +8,8 @@ import { ForgotPassword } from './ForgotPassword';
 import { ResetPassword } from './ResetPassword';
 import { organizationsApi, authApi } from '../services/api';
 import { Button } from './ui';
+import { ORG_ROLE_LABELS } from '../utils/orgRoles';
+import type { OrgRole } from '../types';
 
 type AuthView = 'login' | 'register' | 'forgot-password' | 'reset-password' | 'join-organization';
 
@@ -369,7 +371,7 @@ export const Auth = () => {
                         ? 'bg-gray-100 dark:bg-dark-300 text-gray-600 dark:text-dark-500'
                         : 'bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400'
                     }`}>
-                      {invitationInfo.role === 'admin' ? 'Admin' : invitationInfo.role === 'viewer' ? 'Viewer' : 'Mitglied'}
+                      {ORG_ROLE_LABELS[invitationInfo.role as OrgRole] ?? 'Mitglied'}
                     </span>
                   </div>
                   <p className="text-xs text-gray-500 dark:text-dark-400 mt-2">

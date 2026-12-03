@@ -42,6 +42,7 @@ import * as m040 from './040-clean-legacy-email-descriptions';
 import * as m041 from './041-bookstack';
 import * as m042 from './042-agent-crm-proposals';
 import * as m043 from './043-portal-self-registration';
+import * as m044 from './044-org-role-finance';
 
 export interface Migration {
   name: string;
@@ -97,4 +98,5 @@ export const MIGRATIONS: Migration[] = [
   { name: '041-bookstack', run: m041.run },
   { name: '042-agent-crm-proposals', run: m042.run },
   { name: '043-portal-self-registration', run: m043.run },
+  { name: '044-org-role-finance', run: m044.run },
 ];

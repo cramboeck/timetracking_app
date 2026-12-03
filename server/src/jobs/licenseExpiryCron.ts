@@ -3,6 +3,7 @@ import { pool } from '../config/database';
 import { emailService } from '../services/emailService';
 import { sendPushToUser } from '../services/pushNotifications';
 import { logger } from '../utils/logger';
+import { FINANCE_ROLES_SQL } from '../utils/orgRoles';
 
 /**
  * Lizenz-Ablauf-Digest (Infinigate Phase 2, läuft auf gesyncten Daten):
@@ -59,7 +60,7 @@ export async function runLicenseExpiryDigest(): Promise<void> {
         `SELECT u.id, u.email, u.username
          FROM organization_members om
          JOIN users u ON u.id = om.user_id
-         WHERE om.organization_id = $1 AND om.role IN ('owner', 'admin')
+         WHERE om.organization_id = $1 AND om.role IN ${FINANCE_ROLES_SQL}
            AND u.email IS NOT NULL AND u.email <> ''`,
         [organizationId]
       );

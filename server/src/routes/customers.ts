@@ -18,6 +18,7 @@ import { fetchCustomerLogo, extractLogoDomain, saveUploadedLogo, removeLogo } fr
 import multer from 'multer';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import { hasFinanceAccess } from '../utils/orgRoles';
 
 const router = Router();
 
@@ -106,9 +107,8 @@ router.get('/', authenticateToken, attachOrganization, async (req: AuthRequest, 
     const result = await pool.query(`SELECT ${CUSTOMER_COLUMNS} FROM customers WHERE organization_id = $1 AND deleted_at IS NULL ORDER BY name`, [organizationId]);
     let customers = transformRows(result.rows);
 
-    // Stundensaetze sind Umsatzdaten — Nicht-Admins bekommen sie nicht
-    const role = orgReq.organization.role;
-    if (role !== 'admin' && role !== 'owner') {
+    // Stundensaetze sind Umsatzdaten — nur Rollen mit Finanzrechten sehen sie
+    if (!hasFinanceAccess(orgReq.organization.role)) {
       customers = customers.map((c: Record<string, unknown>) => ({ ...c, hourlyRate: null }));
     }
 

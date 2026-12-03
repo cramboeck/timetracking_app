@@ -15,6 +15,7 @@ import multer from 'multer';
 import { receiveGoods, GoodsReceiptError } from '../services/goodsReceiptService';
 import { getBillingCheck } from '../services/orderBillingService';
 import { guessAssetType, lineNeedsSerials } from '../utils/assetTypeGuess';
+import { hasFinanceAccess } from '../utils/orgRoles';
 
 /**
  * WE-1 Bestellvorgänge (/api/purchase-orders).
@@ -55,7 +56,7 @@ const listSchema = z.object({
   search: z.string().trim().max(100).optional(),
 });
 
-router.get('/', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const parsed = listSchema.safeParse(req.query);
     if (!parsed.success) return res.status(400).json({ success: false, error: 'Ungültige Filter' });
@@ -94,7 +95,7 @@ router.get('/', requireOrgRole('admin'), async (req: AuthRequest, res: Response)
 
 // WE-3 Abrechnungs-Sicherung: gelieferte Kunden-Bestellungen, die noch nicht
 // weiterberechnet sind (Admin — Beträge). Vor allen /:id-Routen.
-router.get('/billing-check', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/billing-check', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     res.json({ success: true, data: await getBillingCheck(orgId(req)) });
   } catch (error) {
@@ -113,7 +114,7 @@ router.get('/by-ticket/:ticketId', requireOrgRole('viewer'), async (req: AuthReq
     const lines = await loadLines(orders.map(o => o.id));
     // Mitglieder sehen keine Preise (wie bei Verträgen/Stundensätzen)
     const role = (req as unknown as OrganizationRequest).organization.role;
-    const isAdmin = role === 'owner' || role === 'admin';
+    const isAdmin = hasFinanceAccess(role);
     res.json({
       success: true,
       data: orders.map(o => ({
@@ -140,7 +141,7 @@ router.post('/prepare', requireOrgRole('member'), validate(prepareSchema), async
   }
 });
 
-router.post('/process', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/process', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const result = await processOrderMailbox(orgId(req));
     if (!result.success) return res.status(400).json({ success: false, error: result.error });
@@ -160,7 +161,7 @@ const docUpload = multer({
   limits: { fileSize: 15 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => cb(null, ORDER_DOC_MIMES.includes(file.mimetype)),
 });
-router.post('/document', requireOrgRole('admin'), (req, res, next) => {
+router.post('/document', requireOrgRole('finance'), (req, res, next) => {
   docUpload.single('file')(req, res, err => {
     if (err) return res.status(400).json({ success: false, error: err.code === 'LIMIT_FILE_SIZE' ? 'Datei zu groß (max. 15 MB)' : 'Upload fehlgeschlagen' });
     next();
@@ -195,12 +196,12 @@ router.post('/reset', requireOrgRole('admin'), validate(resetSchema), async (req
   }
 });
 
-router.get('/reprocess-status', requireOrgRole('admin'), (req: AuthRequest, res: Response) => {
+router.get('/reprocess-status', requireOrgRole('finance'), (req: AuthRequest, res: Response) => {
   res.json({ success: true, data: getReprocessStatus(orgId(req)) });
 });
 
 // Nicht als Bestellung erkannte Mails (Kontrolle) + „doch übernehmen“
-router.get('/ignored', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.get('/ignored', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     res.json({ success: true, data: await listIgnoredOrderMails(orgId(req)) });
   } catch (error) {
@@ -208,7 +209,7 @@ router.get('/ignored', requireOrgRole('admin'), async (req: AuthRequest, res: Re
     res.status(500).json({ success: false, error: 'Liste konnte nicht geladen werden' });
   }
 });
-router.post('/ignored/:id/promote', requireOrgRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/ignored/:id/promote', requireOrgRole('finance'), async (req: AuthRequest, res: Response) => {
   try {
     const r = await promoteIgnoredOrderMail(orgId(req), req.params.id);
     if (!r) return res.status(404).json({ success: false, error: 'Mail nicht gefunden (oder ohne gespeicherten Text)' });
@@ -227,7 +228,7 @@ const assignSchema = z.object({
 }).refine(b => [b.ticketId, b.customerId, b.internal ? 'x' : undefined].filter(Boolean).length === 1, {
   message: 'Genau eines: ticketId, customerId oder internal',
 });
-router.post('/:id/assign', requireOrgRole('admin'), validate(assignSchema), async (req: AuthRequest, res: Response) => {
+router.post('/:id/assign', requireOrgRole('finance'), validate(assignSchema), async (req: AuthRequest, res: Response) => {
   try {
     const b = req.body as z.infer<typeof assignSchema>;
     const organizationId = orgId(req);
@@ -300,7 +301,7 @@ router.post('/:id/receive', requireOrgRole('member'), validate(receiveSchema), a
 // „Ohne Weiterberechnung erledigt“ (z.B. Kunde zahlt direkt beim Lieferanten,
 // steckt im Pauschalpreis) — oder rückgängig machen.
 const clearSchema = z.object({ cleared: z.boolean(), note: z.string().trim().max(500).optional() });
-router.post('/:id/billing-clear', requireOrgRole('admin'), validate(clearSchema), async (req: AuthRequest, res: Response) => {
+router.post('/:id/billing-clear', requireOrgRole('finance'), validate(clearSchema), async (req: AuthRequest, res: Response) => {
   try {
     const b = req.body as z.infer<typeof clearSchema>;
     const r = await query(
@@ -324,7 +325,7 @@ const patchSchema = z.object({
   status: z.enum(['expected', 'ordered', 'shipped', 'received', 'cancelled']).optional(),
   notes: z.string().max(2000).nullable().optional(),
 });
-router.patch('/:id', requireOrgRole('admin'), validate(patchSchema), async (req: AuthRequest, res: Response) => {
+router.patch('/:id', requireOrgRole('finance'), validate(patchSchema), async (req: AuthRequest, res: Response) => {
   try {
     const b = req.body as { status?: PurchaseOrderStatus; notes?: string | null };
     const r = await query(

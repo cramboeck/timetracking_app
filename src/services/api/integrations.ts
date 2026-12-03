@@ -219,7 +219,7 @@ export interface InvoiceExport {
 
 // sevDesk API
 export const sevdeskApi = {
-  getFeatureStatus: async (): Promise<{ success: boolean; data: { billingEnabled: boolean; ninjaRmmEnabled: boolean } }> => {
+  getFeatureStatus: async (): Promise<{ success: boolean; data: { billingEnabled: boolean; billingBlockedReason?: 'org_disabled' | 'package_missing' | null; ninjaRmmEnabled: boolean } }> => {
     return authFetch('/sevdesk/feature-status');
   },
 

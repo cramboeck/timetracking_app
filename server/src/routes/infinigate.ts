@@ -6,6 +6,8 @@ import { validate } from '../middleware/validation';
 import { attachOrganization, requireOrgRole, OrganizationRequest } from '../middleware/organization';
 import { query } from '../config/database';
 import * as infinigateService from '../services/infinigateService';
+import { resolveIntegrationOwner } from '../services/integrationOwner';
+import { billingAccess, BUSINESS_PACKAGE_MISSING } from '../services/billingAccess';
 import { logger } from '../utils/logger';
 
 const router = Router();
@@ -13,22 +15,18 @@ const router = Router();
 // Wie in sevdesk.ts: Distributor-Integration hängt am Billing-Feature-Flag.
 async function requireBillingFeature(req: AuthRequest, res: Response, next: Function) {
   try {
-    const userId = req.user!.id;
-    const result = await query(
-      "SELECT feature_flags->>'billing_enabled' as billing_enabled FROM users WHERE id = $1",
-      [userId]
-    );
-    if (result.rows[0]?.billing_enabled !== 'true') {
-      return res.status(403).json({
-        success: false,
-        error: 'Billing feature is not enabled for your account',
-        code: 'FEATURE_NOT_ENABLED',
-      });
+    const ownerId = await resolveIntegrationOwner('sevdesk_config', req.user!.id, (req as unknown as OrganizationRequest).organization?.id);
+    const access = await billingAccess(req.user!.id, ownerId);
+    if (!access.orgEnabled) {
+      return res.status(403).json({ success: false, error: 'Billing feature is not enabled for your account', code: 'FEATURE_NOT_ENABLED' });
+    }
+    if (!access.userHasPackage) {
+      return res.status(403).json({ success: false, error: BUSINESS_PACKAGE_MISSING, code: 'BUSINESS_PACKAGE_MISSING' });
     }
     next();
   } catch (error) {
-    logger.error('Feature check error:', error);
-    res.status(500).json({ success: false, error: 'Feature check failed' });
+    logger.error('Infinigate feature check error:', error);
+    res.status(500).json({ success: false, error: 'Failed to check feature access' });
   }
 }
 
@@ -41,7 +39,8 @@ const configSchema = z.object({
 });
 
 // GET /api/infinigate/config - Config lesen (Secrets maskiert)
-router.get('/config', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+// Lesen (Geheimnisse maskiert) auch für die Buchhaltung — Finanz-Ansichten prüfen, ob eingerichtet
+router.get('/config', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
     const config = await infinigateService.getConfig(req.user!.id);
     res.json({
@@ -68,7 +67,8 @@ router.get('/config', authenticateToken, attachOrganization, requireOrgRole('adm
 router.post('/config', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(configSchema), async (req: AuthRequest, res: Response) => {
   try {
     const { clientId, clientSecret, apiKey, environment, autoSync } = req.body;
-    await infinigateService.saveConfig(req.user!.id, {
+    const ownerId = await resolveIntegrationOwner('infinigate_config', req.user!.id, (req as unknown as OrganizationRequest).organization?.id);
+    await infinigateService.saveConfig(ownerId, {
       clientId: clientId || undefined,
       clientSecret: clientSecret || undefined,
       apiKey: apiKey || undefined,
@@ -94,7 +94,7 @@ router.post('/test', authenticateToken, attachOrganization, requireOrgRole('admi
 });
 
 // POST /api/infinigate/sync - Rechnungs-/Lizenz-Sync manuell anstoßen
-router.post('/sync', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/sync', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
     const result = await infinigateService.syncInvoices(req.user!.id);
     res.json({ success: true, data: result });
@@ -107,7 +107,7 @@ router.post('/sync', authenticateToken, attachOrganization, requireOrgRole('admi
 // ─── Bestellungen (Phase 2b): Preisliste + Angebote ─────────────────────────
 
 // GET /api/infinigate/pricelist/search?q=&take=&skip= - EK-Preissuche
-router.get('/pricelist/search', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/pricelist/search', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
     const q = String(req.query.q || '').trim();
     if (q.length < 2 || q.length > 100) {
@@ -124,7 +124,7 @@ router.get('/pricelist/search', authenticateToken, attachOrganization, requireOr
 });
 
 // GET /api/infinigate/quotes - Angebote des Resellers
-router.get('/quotes', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/quotes', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
     const quotes = await infinigateService.getQuotes(req.user!.id);
     res.json({ success: true, data: quotes });
@@ -142,7 +142,7 @@ const quoteActionSchema = z.object({
 
 // POST /api/infinigate/quotes/accept - ⚠️ Angebot annehmen = VERBINDLICHE
 // Bestellung beim Distributor (acceptedByUserMail = eingeloggter User)
-router.post('/quotes/accept', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(quoteActionSchema), async (req: AuthRequest, res: Response) => {
+router.post('/quotes/accept', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(quoteActionSchema), async (req: AuthRequest, res: Response) => {
   try {
     const result = await infinigateService.acceptQuote(req.user!.id, {
       documentNumber: req.body.documentNumber,
@@ -156,7 +156,7 @@ router.post('/quotes/accept', authenticateToken, attachOrganization, requireOrgR
 });
 
 // POST /api/infinigate/quotes/reject - Angebot ablehnen (optional mit Kommentar)
-router.post('/quotes/reject', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(quoteActionSchema), async (req: AuthRequest, res: Response) => {
+router.post('/quotes/reject', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(quoteActionSchema), async (req: AuthRequest, res: Response) => {
   try {
     const result = await infinigateService.rejectQuote(req.user!.id, {
       documentNumber: req.body.documentNumber,
@@ -187,7 +187,7 @@ const quoteRequestSchema = z.object({
 // POST /api/infinigate/quotes/request - unverbindliche Angebotsanfrage
 // (FIN-3). Erzeugt beim Distributor ein Angebot, das danach in der
 // Angebote-Liste erscheint und angenommen/abgelehnt werden kann.
-router.post('/quotes/request', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(quoteRequestSchema), async (req: AuthRequest, res: Response) => {
+router.post('/quotes/request', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(quoteRequestSchema), async (req: AuthRequest, res: Response) => {
   try {
     const organizationId = (req as unknown as OrganizationRequest).organization.id;
     const result = await infinigateService.requestQuote(req.user!.id, {

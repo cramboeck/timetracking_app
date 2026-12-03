@@ -7,7 +7,10 @@ import * as path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { authenticateToken, AuthRequest } from '../middleware/auth';
 import { validate } from '../middleware/validation';
-import { attachOrganization, requireOrgRole } from '../middleware/organization';
+import { attachOrganization, requireOrgRole, type OrganizationRequest } from '../middleware/organization';
+import { resolveIntegrationOwner } from '../services/integrationOwner';
+import { billingAccess, BUSINESS_PACKAGE_MISSING } from '../services/billingAccess';
+import { FINANCE_ROLES_SQL } from '../utils/orgRoles';
 import { query } from '../config/database';
 import * as sevdeskService from '../services/sevdeskService';
 import * as aiService from '../services/aiService';
@@ -20,6 +23,12 @@ import { transformRows } from '../utils/dbTransform';
 import { emailService } from '../services/emailService';
 
 const router = express.Router();
+
+/** Daten-Eigentümer der sevDesk-Anbindung (siehe services/integrationOwner). */
+async function sevdeskOwnerId(req: AuthRequest): Promise<string> {
+  const orgId = (req as unknown as Partial<OrganizationRequest>).organization?.id;
+  return resolveIntegrationOwner('sevdesk_config', req.user!.id, orgId);
+}
 
 // Invoice documents upload config
 const invoiceUploadsDir = process.env.UPLOADS_DIR || '/app/uploads';
@@ -292,22 +301,13 @@ const updateCustomerMatchingSchema = z.object({
 // Middleware to check if billing feature is enabled
 async function requireBillingFeature(req: AuthRequest, res: Response, next: Function) {
   try {
-    const userId = req.user!.id;
-    const result = await query(
-      "SELECT feature_flags->>'billing_enabled' as billing_enabled FROM users WHERE id = $1",
-      [userId]
-    );
-
-    const billingEnabled = result.rows[0]?.billing_enabled === 'true';
-
-    if (!billingEnabled) {
-      return res.status(403).json({
-        success: false,
-        error: 'Billing feature is not enabled for your account',
-        code: 'FEATURE_NOT_ENABLED',
-      });
+    const access = await billingAccess(req.user!.id, await sevdeskOwnerId(req));
+    if (!access.orgEnabled) {
+      return res.status(403).json({ success: false, error: 'Billing feature is not enabled for your account', code: 'FEATURE_NOT_ENABLED' });
     }
-
+    if (!access.userHasPackage) {
+      return res.status(403).json({ success: false, error: BUSINESS_PACKAGE_MISSING, code: 'BUSINESS_PACKAGE_MISSING' });
+    }
     next();
   } catch (error) {
     console.error('Feature check error:', error);
@@ -318,19 +318,17 @@ async function requireBillingFeature(req: AuthRequest, res: Response, next: Func
 // GET /api/sevdesk/feature-status - Check if billing feature is enabled
 router.get('/feature-status', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
-    const result = await query(
-      "SELECT feature_flags FROM users WHERE id = $1",
-      [userId]
-    );
-
-    const featureFlags = result.rows[0]?.feature_flags || {};
+    const ownerId = await sevdeskOwnerId(req);
+    const access = await billingAccess(req.user!.id, ownerId);
+    const flags = await query("SELECT feature_flags->>'ninja_rmm_enabled' AS ninja FROM users WHERE id = $1", [ownerId]);
 
     res.json({
       success: true,
       data: {
-        billingEnabled: featureFlags.billing_enabled === true,
-        ninjaRmmEnabled: featureFlags.ninja_rmm_enabled === true,
+        billingEnabled: access.orgEnabled && access.userHasPackage,
+        // Grund, falls nicht freigeschaltet (für einen verständlichen Hinweis)
+        billingBlockedReason: !access.orgEnabled ? 'org_disabled' : !access.userHasPackage ? 'package_missing' : null,
+        ninjaRmmEnabled: flags.rows[0]?.ninja === 'true',
       },
     });
   } catch (error: any) {
@@ -340,9 +338,10 @@ router.get('/feature-status', authenticateToken, async (req: AuthRequest, res: R
 });
 
 // GET /api/sevdesk/config - Get sevDesk configuration
-router.get('/config', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+// Lesen (Geheimnisse maskiert) auch für die Buchhaltung — Finanz-Ansichten prüfen, ob eingerichtet
+router.get('/config', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const config = await sevdeskService.getConfig(userId);
 
     res.json({
@@ -362,7 +361,7 @@ router.get('/config', authenticateToken, attachOrganization, requireOrgRole('adm
 // PUT /api/sevdesk/config - Save sevDesk configuration
 router.put('/config', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(configSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { apiToken, defaultHourlyRate, paymentTermsDays, taxRate, autoSyncCustomers, createAsFinal, priceEntryMode } = req.body;
 
     const config = await sevdeskService.saveConfig(userId, {
@@ -409,9 +408,9 @@ router.post('/test-connection', authenticateToken, attachOrganization, requireOr
 });
 
 // GET /api/sevdesk/customers - Get customers from sevDesk
-router.get('/customers', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/customers', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const config = await sevdeskService.getConfig(userId);
 
     if (!config?.apiToken) {
@@ -431,9 +430,9 @@ router.get('/customers', authenticateToken, attachOrganization, requireOrgRole('
 });
 
 // GET /api/sevdesk/contacts - Get all contacts from sevDesk (customers, suppliers, all)
-router.get('/contacts', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/contacts', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const config = await sevdeskService.getConfig(userId);
 
     if (!config?.apiToken) {
@@ -470,7 +469,7 @@ router.get('/contacts', authenticateToken, attachOrganization, requireOrgRole('a
 });
 
 // POST /api/sevdesk/link-customer - Link local customer to sevDesk customer
-router.post('/link-customer', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(linkCustomerSchema), async (req: AuthRequest, res: Response) => {
+router.post('/link-customer', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(linkCustomerSchema), async (req: AuthRequest, res: Response) => {
   try {
     const { customerId, sevdeskCustomerId } = req.body;
     // Validation handled by Zod
@@ -488,9 +487,9 @@ router.post('/link-customer', authenticateToken, attachOrganization, requireOrgR
 });
 
 // GET /api/sevdesk/billing-summary - Get unbilled time entries summary
-router.get('/billing-summary', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/billing-summary', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { startDate, endDate } = req.query;
 
     if (!startDate || !endDate) {
@@ -514,9 +513,9 @@ router.get('/billing-summary', authenticateToken, attachOrganization, requireOrg
 });
 
 // POST /api/sevdesk/create-invoice - Create invoice in sevDesk
-router.post('/create-invoice', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(createInvoiceSchema), async (req: AuthRequest, res: Response) => {
+router.post('/create-invoice', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(createInvoiceSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { customerId, entryIds, periodStart, periodEnd, header, headText, footText, positions, invoiceDate } = req.body;
 
     console.log('[create-invoice] Starting invoice creation for customer:', customerId);
@@ -699,9 +698,9 @@ router.post('/create-invoice', authenticateToken, attachOrganization, requireOrg
 });
 
 // POST /api/sevdesk/record-export - Record time entries as exported (without sevDesk)
-router.post('/record-export', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(recordExportSchema), async (req: AuthRequest, res: Response) => {
+router.post('/record-export', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(recordExportSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { customerId, entryIds, periodStart, periodEnd, totalHours, totalAmount } = req.body;
     // Validation handled by Zod
 
@@ -728,9 +727,9 @@ router.post('/record-export', authenticateToken, attachOrganization, requireOrgR
 });
 
 // POST /api/sevdesk/generate-invoice-texts - Generate AI-enhanced invoice texts
-router.post('/generate-invoice-texts', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(generateInvoiceTextsSchema), async (req: AuthRequest, res: Response) => {
+router.post('/generate-invoice-texts', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(generateInvoiceTextsSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { customerId, sevdeskContactId, periodStart, periodEnd, entries } = req.body;
     // Validation handled by Zod
 
@@ -794,9 +793,9 @@ function roundUpToInterval(seconds: number, intervalMinutes: number): number {
 }
 
 // POST /api/sevdesk/create-export - Simple export: mark all unbilled entries for customer/period as billed
-router.post('/create-export', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/create-export', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { customerId, periodStart, periodEnd } = req.body;
 
     if (!customerId || !periodStart || !periodEnd) {
@@ -873,9 +872,9 @@ router.post('/create-export', authenticateToken, attachOrganization, requireOrgR
 });
 
 // GET /api/sevdesk/invoice-exports - Get invoice export history
-router.get('/invoice-exports', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/invoice-exports', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const limit = parseInt(req.query.limit as string) || 50;
 
     const exports = await sevdeskService.getInvoiceExports(userId, limit);
@@ -891,9 +890,9 @@ router.get('/invoice-exports', authenticateToken, attachOrganization, requireOrg
 });
 
 // DELETE /api/sevdesk/invoice-exports/:id - Delete an export (undo billing)
-router.delete('/invoice-exports/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.delete('/invoice-exports/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const exportId = req.params.id;
 
     await sevdeskService.deleteInvoiceExport(userId, exportId);
@@ -919,9 +918,9 @@ const boundedPaging = (limit: unknown, offset: unknown): { limit: number; offset
 };
 
 // GET /api/sevdesk/invoices - Get invoices from sevDesk
-router.get('/invoices', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/invoices', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const config = await sevdeskService.getConfig(userId);
 
     if (!config?.apiToken) {
@@ -949,9 +948,9 @@ router.get('/invoices', authenticateToken, attachOrganization, requireOrgRole('a
 });
 
 // GET /api/sevdesk/invoices/:id - Get single invoice with positions
-router.get('/invoices/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/invoices/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const config = await sevdeskService.getConfig(userId);
 
     if (!config?.apiToken) {
@@ -975,9 +974,9 @@ router.get('/invoices/:id', authenticateToken, attachOrganization, requireOrgRol
 });
 
 // GET /api/sevdesk/quotes - Get quotes/offers from sevDesk
-router.get('/quotes', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/quotes', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const config = await sevdeskService.getConfig(userId);
 
     if (!config?.apiToken) {
@@ -1003,9 +1002,9 @@ router.get('/quotes', authenticateToken, attachOrganization, requireOrgRole('adm
 });
 
 // GET /api/sevdesk/quotes/:id - Get single quote with positions
-router.get('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const config = await sevdeskService.getConfig(userId);
 
     if (!config?.apiToken) {
@@ -1033,9 +1032,9 @@ router.get('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole(
 // ============================================
 
 // GET /api/sevdesk/vouchers - Get vouchers from sevDesk
-router.get('/vouchers', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/vouchers', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const limit = parseInt(req.query.limit as string) || 500;
     const creditDebit = req.query.creditDebit as 'C' | 'D' | undefined;
 
@@ -1060,9 +1059,9 @@ router.get('/vouchers', authenticateToken, attachOrganization, requireOrgRole('a
 });
 
 // GET /api/sevdesk/vouchers/:id - Get single voucher
-router.get('/vouchers/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/vouchers/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const voucherId = req.params.id;
 
     const config = await sevdeskService.getConfig(userId);
@@ -1086,9 +1085,9 @@ router.get('/vouchers/:id', authenticateToken, attachOrganization, requireOrgRol
 });
 
 // POST /api/sevdesk/vouchers/upload - Upload a voucher file
-router.post('/vouchers/upload', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(uploadFileSchema), async (req: AuthRequest, res: Response) => {
+router.post('/vouchers/upload', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(uploadFileSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
 
     const config = await sevdeskService.getConfig(userId);
     if (!config?.apiToken) {
@@ -1119,9 +1118,9 @@ router.post('/vouchers/upload', authenticateToken, attachOrganization, requireOr
 });
 
 // POST /api/sevdesk/vouchers/create - Create voucher from uploaded file
-router.post('/vouchers/create', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(createVoucherFromFileSchema), async (req: AuthRequest, res: Response) => {
+router.post('/vouchers/create', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(createVoucherFromFileSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
 
     const config = await sevdeskService.getConfig(userId);
     if (!config?.apiToken) {
@@ -1156,9 +1155,9 @@ router.post('/vouchers/create', authenticateToken, attachOrganization, requireOr
 // ============================================
 
 // GET /api/sevdesk/sync/status - Get sync status
-router.get('/sync/status', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/sync/status', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const status = await sevdeskService.getSyncStatus(userId);
 
     res.json({
@@ -1172,9 +1171,9 @@ router.get('/sync/status', authenticateToken, attachOrganization, requireOrgRole
 });
 
 // POST /api/sevdesk/sync - Trigger full sync
-router.post('/sync', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/sync', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
 
     // Get API token
     const config = await sevdeskService.getConfig(userId);
@@ -1204,9 +1203,9 @@ router.post('/sync', authenticateToken, attachOrganization, requireOrgRole('admi
 });
 
 // POST /api/sevdesk/sync/invoices - Sync only invoices
-router.post('/sync/invoices', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/sync/invoices', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
 
     const config = await sevdeskService.getConfig(userId);
     if (!config?.apiToken) {
@@ -1229,9 +1228,9 @@ router.post('/sync/invoices', authenticateToken, attachOrganization, requireOrgR
 });
 
 // POST /api/sevdesk/sync/quotes - Sync only quotes
-router.post('/sync/quotes', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/sync/quotes', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
 
     const config = await sevdeskService.getConfig(userId);
     if (!config?.apiToken) {
@@ -1254,9 +1253,9 @@ router.post('/sync/quotes', authenticateToken, attachOrganization, requireOrgRol
 });
 
 // GET /api/sevdesk/search - Search synced documents
-router.get('/search', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/search', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { q, type, limit, offset } = req.query;
 
     if (!q || typeof q !== 'string' || q.trim().length < 2) {
@@ -1287,9 +1286,9 @@ router.get('/search', authenticateToken, attachOrganization, requireOrgRole('adm
 // ============================================
 
 // GET /api/sevdesk/positions/search - Search positions from synced documents
-router.get('/positions/search', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/positions/search', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { q, type, limit } = req.query;
 
     if (!q || typeof q !== 'string' || q.trim().length < 2) {
@@ -1315,9 +1314,9 @@ router.get('/positions/search', authenticateToken, attachOrganization, requireOr
 });
 
 // GET /api/sevdesk/positions/suggestions - Get autocomplete suggestions for position names
-router.get('/positions/suggestions', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/positions/suggestions', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { prefix, limit } = req.query;
 
     if (!prefix || typeof prefix !== 'string') {
@@ -1344,9 +1343,9 @@ router.get('/positions/suggestions', authenticateToken, attachOrganization, requ
 });
 
 // POST /api/sevdesk/quotes/create - Create a new quote in sevDesk
-router.post('/quotes/create', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(createQuoteSchema), async (req: AuthRequest, res: Response) => {
+router.post('/quotes/create', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(createQuoteSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { contactId, quoteDate, header, headText, footText, positions, status } = req.body;
 
     // Additional business logic validation (beyond Zod schema)
@@ -1385,9 +1384,9 @@ router.post('/quotes/create', authenticateToken, attachOrganization, requireOrgR
 });
 
 // GET /api/sevdesk/quotes/:id - Get a single quote with positions
-router.get('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const quoteId = req.params.id;
 
     const config = await sevdeskService.getConfig(userId);
@@ -1412,9 +1411,9 @@ router.get('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole(
 });
 
 // PUT /api/sevdesk/quotes/:id - Update an existing quote
-router.put('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(createQuoteSchema), async (req: AuthRequest, res: Response) => {
+router.put('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(createQuoteSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const quoteId = req.params.id;
     const { contactId, quoteDate, header, headText, footText, positions, status } = req.body;
 
@@ -1459,7 +1458,7 @@ router.put('/quotes/:id', authenticateToken, attachOrganization, requireOrgRole(
 // GET /api/sevdesk/import/preview - Get preview of customers to import
 router.get('/import/preview', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const showAll = req.query.showAll === 'true';
     const includeSubContacts = req.query.includeSubContacts === 'true';
 
@@ -1499,7 +1498,7 @@ router.get('/import/preview', authenticateToken, attachOrganization, requireOrgR
 // POST /api/sevdesk/import/execute - Execute customer import
 router.post('/import/execute', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(importCustomersSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { imports } = req.body;
     // Validation handled by Zod
 
@@ -1528,7 +1527,7 @@ router.post('/import/execute', authenticateToken, attachOrganization, requireOrg
 // POST /api/sevdesk/import/single - Import a single customer
 router.post('/import/single', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(updateCustomerFromSevdeskSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { sevdeskId, name, customerNumber, email, address, color, hourlyRate } = req.body;
     // Validation handled by Zod
 
@@ -1551,9 +1550,9 @@ router.post('/import/single', authenticateToken, attachOrganization, requireOrgR
 // GET /api/sevdesk/line-items/identifiers - Offene Endkunden-Identifier über alle
 // Belege gruppiert (Distributor-Importe liefern z.B. Domains oder Kürzel).
 // MUSS vor GET /line-items/:invoiceId registriert sein (Route-Shadowing!).
-router.get('/line-items/identifiers', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/line-items/identifiers', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     if (!organizationId) {
       return res.status(400).json({ success: false, error: 'No organization found' });
@@ -1604,9 +1603,9 @@ const assignIdentifierSchema = z.object({
 // Positionen mit diesem extracted_customer_name einem Kunden zuordnen (inkl.
 // Alias fürs künftige Auto-Matching und primary_domain, wenn der Identifier
 // eine Domain ist) — oder als intern (Eigenbedarf) markieren.
-router.post('/line-items/assign-identifier', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(assignIdentifierSchema), async (req: AuthRequest, res: Response) => {
+router.post('/line-items/assign-identifier', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(assignIdentifierSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     if (!organizationId) {
       return res.status(400).json({ success: false, error: 'No organization found' });
@@ -1672,9 +1671,9 @@ router.post('/line-items/assign-identifier', authenticateToken, attachOrganizati
 });
 
 // GET /api/sevdesk/line-items/internal-summary - Interne Ausgaben (Monatssummen + Positionen)
-router.get('/line-items/internal-summary', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/line-items/internal-summary', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     if (!organizationId) {
       return res.status(400).json({ success: false, error: 'No organization found' });
@@ -1737,7 +1736,7 @@ router.get('/line-items/internal-summary', authenticateToken, attachOrganization
 // notification). Ignores the auto_sync toggle since it's an explicit action.
 router.post('/customers/sync-now', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const summary = await runCustomerSyncForUser(userId);
     res.json({ success: true, data: summary });
   } catch (error: any) {
@@ -1760,9 +1759,9 @@ async function getOrgIdForUser(userId: string): Promise<string | null> {
 }
 
 // GET /api/sevdesk/invoice-drafts - List all invoice drafts
-router.get('/invoice-drafts', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/invoice-drafts', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
 
     if (!organizationId) {
@@ -1834,9 +1833,9 @@ router.get('/invoice-drafts', authenticateToken, attachOrganization, requireOrgR
 });
 
 // GET /api/sevdesk/invoice-drafts/stats - Get draft queue statistics
-router.get('/invoice-drafts/stats', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/invoice-drafts/stats', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
 
     if (!organizationId) {
@@ -1881,9 +1880,9 @@ router.get('/invoice-drafts/stats', authenticateToken, attachOrganization, requi
 });
 
 // GET /api/sevdesk/invoice-drafts/:id - Get single draft with document
-router.get('/invoice-drafts/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/invoice-drafts/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
 
@@ -1926,9 +1925,9 @@ router.get('/invoice-drafts/:id', authenticateToken, attachOrganization, require
 });
 
 // PUT /api/sevdesk/invoice-drafts/:id - Update draft with corrections
-router.put('/invoice-drafts/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(updateInvoiceDraftSchema), async (req: AuthRequest, res: Response) => {
+router.put('/invoice-drafts/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(updateInvoiceDraftSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
 
@@ -2011,9 +2010,9 @@ router.put('/invoice-drafts/:id', authenticateToken, attachOrganization, require
 });
 
 // POST /api/sevdesk/invoice-drafts/:id/extract - Re-run OCR extraction
-router.post('/invoice-drafts/:id/extract', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/invoice-drafts/:id/extract', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
 
@@ -2049,9 +2048,9 @@ router.post('/invoice-drafts/:id/extract', authenticateToken, attachOrganization
 });
 
 // POST /api/sevdesk/invoice-drafts/:id/confirm - Confirm draft and create sevDesk voucher
-router.post('/invoice-drafts/:id/confirm', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(confirmInvoiceDraftSchema), async (req: AuthRequest, res: Response) => {
+router.post('/invoice-drafts/:id/confirm', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(confirmInvoiceDraftSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
 
@@ -2154,9 +2153,9 @@ router.post('/invoice-drafts/:id/confirm', authenticateToken, attachOrganization
 });
 
 // DELETE /api/sevdesk/invoice-drafts/:id - Delete/skip draft
-router.delete('/invoice-drafts/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.delete('/invoice-drafts/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
     const skipOnly = req.query.skip === 'true';
@@ -2186,9 +2185,9 @@ router.delete('/invoice-drafts/:id', authenticateToken, attachOrganization, requ
 });
 
 // POST /api/sevdesk/invoice-drafts/poll - Manually trigger mailbox poll
-router.post('/invoice-drafts/poll', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/invoice-drafts/poll', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
 
     if (!organizationId) {
@@ -2213,9 +2212,9 @@ router.post('/invoice-drafts/poll', authenticateToken, attachOrganization, requi
 });
 
 // POST /api/sevdesk/invoice-drafts/fetch-attachments - Re-fetch attachments for drafts without documents
-router.post('/invoice-drafts/fetch-attachments', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/invoice-drafts/fetch-attachments', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
 
     if (!organizationId) {
@@ -2275,9 +2274,9 @@ router.post('/invoice-drafts/fetch-attachments', authenticateToken, attachOrgani
 });
 
 // POST /api/sevdesk/invoice-drafts/upload - Manual PDF upload
-router.post('/invoice-drafts/upload', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, invoiceUpload.single('file'), async (req: AuthRequest, res: Response) => {
+router.post('/invoice-drafts/upload', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, invoiceUpload.single('file'), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
 
     if (!organizationId) {
@@ -2330,9 +2329,9 @@ router.post('/invoice-drafts/upload', authenticateToken, attachOrganization, req
 });
 
 // POST /api/sevdesk/invoice-drafts/:id/upload - Upload PDF for existing draft
-router.post('/invoice-drafts/:id/upload', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, invoiceUpload.single('file'), async (req: AuthRequest, res: Response) => {
+router.post('/invoice-drafts/:id/upload', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, invoiceUpload.single('file'), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id: draftId } = req.params;
 
@@ -2392,9 +2391,9 @@ router.post('/invoice-drafts/:id/upload', authenticateToken, attachOrganization,
 });
 
 // POST /api/sevdesk/invoice-drafts/extract-all - Extract data for all unextracted drafts
-router.post('/invoice-drafts/extract-all', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/invoice-drafts/extract-all', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
 
     if (!organizationId) {
@@ -2458,9 +2457,9 @@ router.post('/invoice-drafts/extract-all', authenticateToken, attachOrganization
 // ============================================================================
 
 // GET /api/sevdesk/line-items/:invoiceId - Get line items for an invoice
-router.get('/line-items/:invoiceId', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/line-items/:invoiceId', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { invoiceId } = req.params;
 
@@ -2500,9 +2499,9 @@ router.get('/line-items/:invoiceId', authenticateToken, attachOrganization, requ
 });
 
 // POST /api/sevdesk/line-items/match - Match line items to customers
-router.post('/line-items/match', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(matchLineItemsSchema), async (req: AuthRequest, res: Response) => {
+router.post('/line-items/match', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(matchLineItemsSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { lineItemIds, minConfidence } = req.body;
 
@@ -2555,9 +2554,9 @@ router.post('/line-items/match', authenticateToken, attachOrganization, requireO
 });
 
 // POST /api/sevdesk/line-items/:invoiceId/auto-match - Auto-match all line items for an invoice
-router.post('/line-items/:invoiceId/auto-match', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/line-items/:invoiceId/auto-match', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { invoiceId } = req.params;
     const minConfidence = parseFloat(req.query.minConfidence as string) || 0.8;
@@ -2607,9 +2606,9 @@ router.post('/line-items/:invoiceId/auto-match', authenticateToken, attachOrgani
 // PATCH /api/sevdesk/line-items/bulk-contract - Bulk link line items to contract.
 // MUSS vor PATCH /line-items/:id registriert sein, sonst matcht Express
 // 'bulk-contract' als id und die Bulk-Vertragszuordnung schlägt fehl.
-router.patch('/line-items/bulk-contract', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.patch('/line-items/bulk-contract', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { lineItemIds, contractId, includeInContract } = req.body;
 
@@ -2640,9 +2639,9 @@ router.patch('/line-items/bulk-contract', authenticateToken, attachOrganization,
 });
 
 // PATCH /api/sevdesk/line-items/:id - Update line item (assign customer, change status)
-router.patch('/line-items/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(assignLineItemSchema), async (req: AuthRequest, res: Response) => {
+router.patch('/line-items/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(assignLineItemSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
     const { customerId, saveAsAlias } = req.body;
@@ -2689,9 +2688,9 @@ router.patch('/line-items/:id', authenticateToken, attachOrganization, requireOr
 });
 
 // PATCH /api/sevdesk/line-items/:id/status - Update line item rebilling status
-router.patch('/line-items/:id/status', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.patch('/line-items/:id/status', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
     const { status, itemType } = req.body;
@@ -2733,9 +2732,9 @@ router.patch('/line-items/:id/status', authenticateToken, attachOrganization, re
 // Gedächtnis (customer_product_prices) — künftige Positionen desselben
 // Produkts erben ihn dann automatisch via COALESCE beim Lesen; null + remember
 // löscht den gemerkten Preis wieder.
-router.patch('/line-items/:id/resell-price', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(resellPriceSchema), async (req: AuthRequest, res: Response) => {
+router.patch('/line-items/:id/resell-price', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(resellPriceSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
     const { resellPrice, remember = true } = req.body as { resellPrice: number | null; remember?: boolean };
@@ -2794,9 +2793,9 @@ router.patch('/line-items/:id/resell-price', authenticateToken, attachOrganizati
 });
 
 // GET /api/sevdesk/line-items/:invoiceId/stats - Get matching statistics for an invoice
-router.get('/line-items/:invoiceId/stats', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/line-items/:invoiceId/stats', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { invoiceId } = req.params;
 
@@ -2814,9 +2813,9 @@ router.get('/line-items/:invoiceId/stats', authenticateToken, attachOrganization
 });
 
 // GET /api/sevdesk/line-items/customer/:customerId/pending - Get pending line items for rebilling
-router.get('/line-items/customer/:customerId/pending', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/line-items/customer/:customerId/pending', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { customerId } = req.params;
 
@@ -2892,9 +2891,9 @@ router.get('/line-items/customer/:customerId/pending', authenticateToken, attach
 });
 
 // POST /api/sevdesk/line-items/mark-billed - Mark line items as billed
-router.post('/line-items/mark-billed', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.post('/line-items/mark-billed', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { lineItemIds, sevdeskInvoiceId } = req.body;
 
@@ -2932,9 +2931,9 @@ router.post('/line-items/mark-billed', authenticateToken, attachOrganization, re
 // VK (resell_price bzw. customer_product_prices-Gedächtnis). Status 'included'
 // bleibt draußen — der steckt im Vertrags-basePrice und würde doppelt zählen;
 // 'internal'/'skipped' sind kein Kundenumsatz, Hardware ist nicht wiederkehrend.
-router.get('/licenses/mrr', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/licenses/mrr', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     if (!organizationId) {
       return res.status(400).json({ success: false, error: 'No organization found' });
@@ -2985,9 +2984,9 @@ router.get('/licenses/mrr', authenticateToken, attachOrganization, requireOrgRol
 // zählt das JÜNGSTE period_end (eine Verlängerung erzeugt eine neue Position
 // mit späterem Ende — dann wird nicht mehr gewarnt). Fenster: von 14 Tagen
 // abgelaufen bis ?days (Default 60, max 365) in die Zukunft.
-router.get('/license-expiry', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/license-expiry', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     if (!organizationId) {
       return res.status(400).json({ success: false, error: 'No organization found' });
@@ -3039,9 +3038,9 @@ router.get('/license-expiry', authenticateToken, attachOrganization, requireOrgR
 });
 
 // GET /api/sevdesk/customers/:customerId/licenses - Get aggregated license info for a customer
-router.get('/customers/:customerId/licenses', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/customers/:customerId/licenses', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { customerId } = req.params;
 
@@ -3202,10 +3201,10 @@ const decideLicenseRequestSchema = z.object({
 
 // Entscheidungen (genehmigen/ablehnen/erledigen) nur für Org-Admin/Owner —
 // requireBillingFeature ist ein Lizenz-Paket, keine Berechtigung (Paket S)
-async function isOrgAdmin(userId: string, organizationId: string): Promise<boolean> {
+async function hasFinanceRole(userId: string, organizationId: string): Promise<boolean> {
   const result = await query(
     `SELECT 1 FROM organization_members
-     WHERE user_id = $1 AND organization_id = $2 AND role IN ('admin', 'owner')`,
+     WHERE user_id = $1 AND organization_id = $2 AND role IN ${FINANCE_ROLES_SQL}`,
     [userId, organizationId]
   );
   return result.rows.length > 0;
@@ -3219,9 +3218,9 @@ const LICENSE_REQUEST_TYPE_LABELS_ADMIN: Record<string, string> = {
 };
 
 // GET /api/sevdesk/customers/:customerId/license-requests - Anfragen eines Kunden
-router.get('/customers/:customerId/license-requests', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/customers/:customerId/license-requests', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { customerId } = req.params;
 
@@ -3250,9 +3249,9 @@ router.get('/customers/:customerId/license-requests', authenticateToken, attachO
 // PATCH /api/sevdesk/license-requests/:id - Anfrage entscheiden (Admin/Owner).
 // approved/rejected setzen decided_by/decided_at und mailen den Anfragenden;
 // completed markiert eine genehmigte Anfrage als provisioniert.
-router.patch('/license-requests/:id', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(decideLicenseRequestSchema), async (req: AuthRequest, res: Response) => {
+router.patch('/license-requests/:id', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(decideLicenseRequestSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id } = req.params;
     const { status, adminNote } = req.body as { status: 'approved' | 'rejected' | 'completed'; adminNote?: string };
@@ -3260,7 +3259,7 @@ router.patch('/license-requests/:id', authenticateToken, attachOrganization, req
     if (!organizationId) {
       return res.status(400).json({ success: false, error: 'No organization found' });
     }
-    if (!(await isOrgAdmin(userId, organizationId))) {
+    if (!(await hasFinanceRole(req.user!.id, organizationId))) {
       return res.status(403).json({ success: false, error: 'Nur Admins können Lizenz-Anfragen entscheiden' });
     }
 
@@ -3297,7 +3296,7 @@ router.patch('/license-requests/:id', authenticateToken, attachOrganization, req
       `UPDATE license_requests
        SET status = $1, admin_note = COALESCE($2, admin_note), updated_at = NOW()${decisionFields}
        WHERE id = $3`,
-      status === 'completed' ? [status, adminNote ?? null, id] : [status, adminNote ?? null, id, userId]
+      status === 'completed' ? [status, adminNote ?? null, id] : [status, adminNote ?? null, id, req.user!.id]
     );
 
     // Anfragenden per Mail informieren (best effort)
@@ -3330,9 +3329,9 @@ router.patch('/license-requests/:id', authenticateToken, attachOrganization, req
 });
 
 // PATCH /api/sevdesk/line-items/:id/contract - Link/unlink line item to contract
-router.patch('/line-items/:id/contract', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.patch('/line-items/:id/contract', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id: lineItemId } = req.params;
     const { contractId, includeInContract } = req.body;
@@ -3365,9 +3364,9 @@ router.patch('/line-items/:id/contract', authenticateToken, attachOrganization, 
 });
 
 // GET /api/sevdesk/customers/:customerId/contracts - Get contracts for a customer (for dropdown)
-router.get('/customers/:customerId/contracts', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/customers/:customerId/contracts', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const { customerId } = req.params;
 
     const result = await query(`
@@ -3389,9 +3388,9 @@ router.get('/customers/:customerId/contracts', authenticateToken, attachOrganiza
 // ============================================================================
 
 // GET /api/sevdesk/customers/:id/aliases - Get aliases for a customer
-router.get('/customers/:id/aliases', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/customers/:id/aliases', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id: customerId } = req.params;
 
@@ -3409,9 +3408,9 @@ router.get('/customers/:id/aliases', authenticateToken, attachOrganization, requ
 });
 
 // POST /api/sevdesk/customers/:id/aliases - Add alias for a customer
-router.post('/customers/:id/aliases', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(createAliasSchema), async (req: AuthRequest, res: Response) => {
+router.post('/customers/:id/aliases', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(createAliasSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id: customerId } = req.params;
     const { alias, source } = req.body;
@@ -3430,9 +3429,9 @@ router.post('/customers/:id/aliases', authenticateToken, attachOrganization, req
 });
 
 // DELETE /api/sevdesk/customers/:id/aliases/:aliasId - Delete an alias
-router.delete('/customers/:id/aliases/:aliasId', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.delete('/customers/:id/aliases/:aliasId', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { aliasId } = req.params;
 
@@ -3454,9 +3453,9 @@ router.delete('/customers/:id/aliases/:aliasId', authenticateToken, attachOrgani
 });
 
 // PATCH /api/sevdesk/customers/:id/matching - Update customer matching settings (domain, distributor IDs)
-router.patch('/customers/:id/matching', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, validate(updateCustomerMatchingSchema), async (req: AuthRequest, res: Response) => {
+router.patch('/customers/:id/matching', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(updateCustomerMatchingSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const { id: customerId } = req.params;
     const { primaryDomain, distributorIdentifiers } = req.body;
@@ -3485,9 +3484,9 @@ router.patch('/customers/:id/matching', authenticateToken, attachOrganization, r
 });
 
 // GET /api/sevdesk/unmatched-items - Get all unmatched line items across invoices
-router.get('/unmatched-items', authenticateToken, attachOrganization, requireOrgRole('admin'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
+router.get('/unmatched-items', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.id;
+    const userId = await sevdeskOwnerId(req);
     const organizationId = await getOrgIdForUser(userId);
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
     const offset = parseInt(req.query.offset as string) || 0;

@@ -21,6 +21,7 @@ import { requestRegistration, checkRegistrationToken, completeRegistration } fro
 import { authenticator } from 'otplib';
 import QRCode from 'qrcode';
 import { UAParser } from 'ua-parser-js';
+import { FINANCE_ROLES_SQL } from '../utils/orgRoles';
 
 // MFA Constants
 const TRUST_DURATION_DAYS = 30;
@@ -3562,7 +3563,7 @@ async function notifyAdminsAboutLicenseRequest(
     `SELECT u.id, u.email, u.username
      FROM organization_members om
      JOIN users u ON u.id = om.user_id
-     WHERE om.organization_id = $1 AND om.role IN ('owner', 'admin')
+     WHERE om.organization_id = $1 AND om.role IN ${FINANCE_ROLES_SQL}
        AND u.email IS NOT NULL AND u.email <> ''`,
     [organizationId]
   );

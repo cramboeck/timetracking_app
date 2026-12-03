@@ -201,7 +201,7 @@ export async function saveConfig(
       values.push(config.createAsFinal);
     }
     if (config.priceEntryMode !== undefined) {
-      updates.push(`price_entry_mode = ${paramCount++}`);
+      updates.push(`price_entry_mode = $${paramCount++}`);
       values.push(config.priceEntryMode);
     }
 

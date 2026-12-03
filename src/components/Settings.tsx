@@ -39,6 +39,7 @@ import Papa from 'papaparse';
 import { getTemplatesByCategory, ActivityTemplate } from '../data/activityTemplates';
 import { generateUUID } from '../utils/uuid';
 import { useToast, useConfirm } from '../contexts/UIContext';
+import { isOrgAdminRole } from '../utils/orgRoles';
 
 interface SettingsProps {
   customers: Customer[];
@@ -861,7 +862,7 @@ export const Settings = ({
     },
     // FIN-1 (22.11.): sevDesk/Infinigate lebten vorher NUR im versteckten
     // fünften Reiter hinter Finanzen → Abrechnung
-    ...(billingEnabled && (currentUser?.role === 'admin' || userRole === 'owner' || userRole === 'admin') ? [{
+    ...(billingEnabled && isOrgAdminRole(userRole) ? [{
       category: 'Finanzen',
       items: [
         { id: 'sevdesk', label: 'sevDesk', icon: Wallet, desc: 'Buchhaltung & Rechnungen' },

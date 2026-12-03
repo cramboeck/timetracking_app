@@ -977,7 +977,7 @@ export default function AdminPortal() {
                     <thead className="bg-gray-50 dark:bg-dark-200">
                       <tr>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-dark-400 uppercase tracking-wider">Benutzer</th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-dark-400 uppercase tracking-wider">Rolle</th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-dark-400 uppercase tracking-wider" title="Systemrolle: Admin = Zugriff aufs Adminportal. Rechte in der App (z. B. Finanzen) vergibst du unter Einstellungen → Team.">Systemrolle</th>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-dark-400 uppercase tracking-wider">Einträge</th>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-dark-400 uppercase tracking-wider">Letzter Login</th>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-dark-400 uppercase tracking-wider">Erstellt</th>
