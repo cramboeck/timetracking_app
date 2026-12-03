@@ -171,7 +171,13 @@ router.post('/login', authLimiter, async (req, res) => {
        FROM customer_contacts cc
        JOIN customers c ON cc.customer_id = c.id
        LEFT JOIN customer_portal_users cpu ON cc.portal_user_id = cpu.id
-       WHERE LOWER(cc.email) = LOWER($1)`,
+       WHERE LOWER(cc.email) = LOWER($1)
+       -- Mehrere Kontakte mit derselben Adresse (z. B. alter CRM-Kontakt +
+       -- neuer per Selbstregistrierung): den mit Portal-Zugang und Passwort
+       -- bevorzugen, sonst traf der Login den falschen und meldete „Invalid credentials"
+       ORDER BY (cpu.password_hash IS NOT NULL AND cpu.password_hash NOT LIKE '$2a$10$PLACEHOLDER%') DESC,
+                (cc.portal_user_id IS NOT NULL) DESC,
+                (cc.password_hash IS NOT NULL) DESC`,
       [email]
     );
 
@@ -229,8 +235,12 @@ router.post('/login', authLimiter, async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    // Use portal user password if contact password is not set but portal user has one
-    const effectivePasswordHash = contact.password_hash || contact.portal_user_password_hash;
+    // Passwort des Portal-Zugangs hat Vorrang: „Passwort vergessen" und die
+    // Selbstregistrierung schreiben nur dort — ein alter Hash am Kontakt
+    // hätte das neue Passwort sonst wirkungslos gemacht.
+    const passwordHashes = [contact.portal_user_password_hash, contact.password_hash]
+      .filter((h: unknown): h is string => typeof h === 'string' && h.length > 0 && !h.startsWith('$2a$10$PLACEHOLDER'));
+    const effectivePasswordHash = passwordHashes[0] ?? null;
     const effectiveMfaEnabled = contact.mfa_enabled || contact.portal_mfa_enabled;
     const effectiveMfaSecret = contact.mfa_secret || contact.portal_mfa_secret;
 
@@ -245,7 +255,10 @@ router.post('/login', authLimiter, async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const validPassword = await bcrypt.compare(password, effectivePasswordHash);
+    let validPassword = false;
+    for (const hash of passwordHashes) {
+      if (await bcrypt.compare(password, hash)) { validPassword = true; break; }
+    }
     if (!validPassword) {
       // Log failed login (wrong password)
       securityService.logFailedLogin(clientIP, `portal:${email}`, userAgent);
