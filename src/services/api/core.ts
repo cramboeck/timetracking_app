@@ -388,6 +388,7 @@ export const customersApi = {
       organizationId: string;
       domain: string;
       isPrimary: boolean;
+      allowSelfRegistration?: boolean;
       notes?: string;
       createdAt: string;
       createdByName?: string;
@@ -413,6 +414,14 @@ export const customersApi = {
     return authFetch(`/customers/${customerId}/email-domains`, {
       method: 'POST',
       body: JSON.stringify(data),
+    });
+  },
+
+  /** Selbstregistrierung im Kundenportal für diese Domain an/aus (nur Org-Admin) */
+  setEmailDomainSelfRegistration: async (customerId: string, domainId: string, allowSelfRegistration: boolean): Promise<{ success: boolean; data: { id: string; allowSelfRegistration: boolean } }> => {
+    return authFetch(`/customers/${customerId}/email-domains/${domainId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ allowSelfRegistration }),
     });
   },
 

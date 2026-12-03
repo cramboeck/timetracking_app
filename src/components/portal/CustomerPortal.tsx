@@ -7,6 +7,7 @@ import { PortalTicketDetail } from './PortalTicketDetail';
 import { PortalCreateTicket } from './PortalCreateTicket';
 import { PortalActivate } from './PortalActivate';
 import { PortalResetPassword } from './PortalResetPassword';
+import { PortalRegister } from './PortalRegister';
 import { PortalProfile } from './PortalProfile';
 import { PortalKnowledgeBase } from './PortalKnowledgeBase';
 import { PortalDevices } from './PortalDevices';
@@ -45,6 +46,8 @@ export const CustomerPortal = () => {
   // Passwort-Reset aus der E-Mail: /portal/reset-password (App-Host) bzw.
   // /reset-password (Portal-Host) — gleicher Mechanismus wie /activate
   const isPasswordReset = window.location.pathname.endsWith('/reset-password');
+  // Selbstregistrierung: /portal/registrieren (App-Host) bzw. /registrieren (Portal-Host)
+  const isRegistration = window.location.pathname.endsWith('/registrieren');
 
   // Tab-Titel: das Portal heißt auch unter app.ramboeck.it/portal nicht
   // "RamboFlow - Zeiterfassung" (auf dem Portal-Host setzt main.tsx den
@@ -293,6 +296,11 @@ export const CustomerPortal = () => {
         onActivated={handleActivated}
       />
     );
+  }
+
+  // Selbstregistrierung (nur ohne bestehende Anmeldung)
+  if (isRegistration && !contact) {
+    return <PortalRegister token={activationToken} onBackToLogin={handleActivated} />;
   }
 
   // Show password reset page

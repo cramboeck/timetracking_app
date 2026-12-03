@@ -145,6 +145,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                     <Route path="/portal" element={<CustomerPortal />} />
                     <Route path="/portal/activate" element={<CustomerPortal />} />
                     <Route path="/portal/reset-password" element={<CustomerPortal />} />
+                    <Route path="/portal/registrieren" element={<CustomerPortal />} />
 
                     {/* Admin Portal (separate from main app, with auth) */}
                     <Route path="/admin" element={<AdminRoute />} />

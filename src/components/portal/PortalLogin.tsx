@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Lock, Mail, AlertCircle, ArrowRight, Shield, Info, X, Smartphone, ArrowLeft } from 'lucide-react';
 import { customerPortalApi, PortalContact } from '../../services/api';
 import { Button, IconButton } from '../ui/Button';
+import { portalBasePath } from '../../utils/portalHost';
 import logoRamboeckLight from '../../logo/logo-ramboeck-light.png';
 import logoRamboeckDark from '../../logo/logo-ramboeck-dark.png';
 
@@ -403,6 +404,13 @@ export const PortalLogin = ({ onLoginSuccess }: PortalLoginProps) => {
                 >
                   Passwort vergessen?
                 </button>
+              </div>
+
+              <div className="border-t border-gray-100 dark:border-dark-border pt-4 text-center text-sm text-gray-600 dark:text-dark-400">
+                Noch keinen Zugang?{' '}
+                <a href={`${portalBasePath()}/registrieren`} className="font-medium text-accent-primary hover:underline">
+                  Jetzt mit Firmen-E-Mail registrieren
+                </a>
               </div>
             </form>
           )}

@@ -52,3 +52,22 @@ export const deletionLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+// Portal-Selbstregistrierung: Anfragen zählen IMMER (die Antwort ist immer
+// „Erfolg“, skipSuccessfulRequests würde nie bremsen) — begrenzt Mail-Versand
+export const registrationRequestLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10,
+  message: { error: 'Zu viele Anfragen. Bitte versuchen Sie es später erneut.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Link prüfen / Passwort setzen: eigener Zähler, nicht mit dem Login geteilt
+export const registrationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 30,
+  message: { error: 'Zu viele Versuche. Bitte versuchen Sie es später erneut.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});

@@ -140,6 +140,7 @@ export type AuditAction =
   | 'email.test'
   // Customer domain mapping actions
   | 'customer_domain.add'
+  | 'customer_domain.self_registration'
   | 'customer_domain.remove'
   // Migration actions
   | 'customers.migrate_contacts'

@@ -1,3 +1,4 @@
+import { isFreemailDomain } from '../utils/freemail';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -26,12 +27,7 @@ const MAX_BYTES = 512 * 1024;
 const FETCH_TIMEOUT_MS = 6000;
 
 // Freemail-Domains liefern das Logo des Providers, nicht des Kunden
-const FREEMAIL_DOMAINS = new Set([
-  'gmail.com', 'googlemail.com', 'web.de', 'gmx.de', 'gmx.net', 'gmx.at',
-  'outlook.com', 'outlook.de', 'hotmail.com', 'hotmail.de', 'live.de',
-  't-online.de', 'icloud.com', 'me.com', 'yahoo.com', 'yahoo.de',
-  'aol.com', 'freenet.de', 'mail.de', 'posteo.de', 'mailbox.org',
-]);
+
 
 const EXT_BY_CONTENT_TYPE: Record<string, string> = {
   'image/png': '.png',
@@ -66,7 +62,7 @@ export function extractLogoDomain(customer: {
   }
 
   const emailDomain = customer.email?.split('@')[1]?.trim().toLowerCase();
-  if (emailDomain && !FREEMAIL_DOMAINS.has(emailDomain)) return emailDomain;
+  if (emailDomain && !isFreemailDomain(emailDomain)) return emailDomain;
 
   return null;
 }

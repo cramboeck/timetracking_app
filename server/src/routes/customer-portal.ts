@@ -9,7 +9,7 @@ import jwt from 'jsonwebtoken';
 import path from 'path';
 import fs from 'fs';
 import { pool } from '../config/database';
-import { authLimiter } from '../middleware/rateLimiter';
+import { authLimiter, registrationLimiter, registrationRequestLimiter } from '../middleware/rateLimiter';
 import { securityService } from '../services/securityService';
 import { CustomerAuthRequest, authenticateCustomerToken } from '../middleware/customerAuth';
 import { upload, getFileUrl, deleteFile } from '../middleware/upload';
@@ -17,6 +17,7 @@ import { logger } from '../utils/logger';
 import { z } from 'zod';
 import { sendTicketNotification } from '../services/pushNotifications';
 import { emailService } from '../services/emailService';
+import { requestRegistration, checkRegistrationToken, completeRegistration } from '../services/portalSelfRegistrationService';
 import { authenticator } from 'otplib';
 import QRCode from 'qrcode';
 import { UAParser } from 'ua-parser-js';
@@ -1107,6 +1108,65 @@ router.post('/invitation/activate', authLimiter, async (req, res) => {
   } catch (error) {
     logger.error('Portal activation error:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ============================================================================
+// SELBSTREGISTRIERUNG (nur für ausdrücklich freigegebene Kunden-Domains)
+// ----------------------------------------------------------------------------
+// Antwort auf die Anfrage ist IMMER gleich — keine Auskunft, ob eine Domain
+// bekannt ist. Angelegt wird erst nach Klick auf den Link in der Mail.
+// ============================================================================
+
+const registerRequestSchema = z.object({
+  email: z.string().trim().email().max(254),
+  name: z.string().trim().min(2).max(120),
+});
+const registerCompleteSchema = z.object({
+  token: z.string().min(10).max(1200),
+  password: z.string().min(8).max(200),
+});
+
+router.post('/register/request', registrationRequestLimiter, async (req, res) => {
+  const parsed = registerRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Bitte Name und eine gültige E-Mail-Adresse angeben.' });
+  }
+  try {
+    await requestRegistration(parsed.data.email, parsed.data.name);
+  } catch (error) {
+    logger.error('Portal-Selbstregistrierung (Anfrage) fehlgeschlagen:', error);
+  }
+  res.json({
+    success: true,
+    message: 'Wenn Ihre Firma für die Registrierung freigeschaltet ist, erhalten Sie in wenigen Minuten eine E-Mail mit einem Bestätigungslink.',
+  });
+});
+
+router.get('/register/verify', registrationLimiter, async (req, res) => {
+  const token = typeof req.query.token === 'string' ? req.query.token : '';
+  try {
+    const result = await checkRegistrationToken(token);
+    if (!result.ok) return res.status(400).json({ valid: false, error: result.error, alreadyRegistered: !!result.alreadyRegistered });
+    res.json({ valid: true, email: result.email, name: result.name, customerName: result.customerName });
+  } catch (error) {
+    logger.error('Portal-Selbstregistrierung (Prüfung) fehlgeschlagen:', error);
+    res.status(500).json({ valid: false, error: 'Interner Serverfehler' });
+  }
+});
+
+router.post('/register/complete', registrationLimiter, async (req, res) => {
+  const parsed = registerCompleteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Das Passwort muss mindestens 8 Zeichen lang sein.' });
+  }
+  try {
+    const result = await completeRegistration(parsed.data.token, parsed.data.password);
+    if (!result.ok) return res.status(400).json({ error: result.error, alreadyRegistered: !!result.alreadyRegistered });
+    res.status(201).json({ success: true, email: result.email });
+  } catch (error) {
+    logger.error('Portal-Selbstregistrierung (Abschluss) fehlgeschlagen:', error);
+    res.status(500).json({ error: 'Interner Serverfehler' });
   }
 });
 

@@ -2441,6 +2441,69 @@ ramboeck.IT · IT-Dienstleistungen & Consulting
     return success;
   }
 
+  // ---------------------------------------------------------------------------
+  // Selbstregistrierung im Kundenportal
+  // ---------------------------------------------------------------------------
+
+  /** Bestätigungslink an die angegebene Adresse (Nachweis: Postfach gehört der Person) */
+  async sendPortalRegistrationEmail(data: { to: string; name: string; customerName: string; url: string; organizationId: string }): Promise<boolean> {
+    const { to, name, customerName, url, organizationId } = data;
+    const content = `
+      ${this.emailIntro(`Guten Tag ${escapeHtml(name)},`, `Sie haben einen Zugang zum Kundenportal von ramboeck.IT angefordert – für <strong>${escapeHtml(customerName)}</strong>.`)}
+      <p style="margin: 0 0 6px 0; font-size: 15px; line-height: 24px; color: #374151;">Bitte bestätigen Sie Ihre E-Mail-Adresse und legen Sie Ihr Passwort fest. Danach können Sie direkt Anfragen stellen und deren Stand verfolgen.</p>
+      ${this.emailButton('Zugang einrichten', url)}
+      ${this.emailNote('Der Link ist 24 Stunden gültig. Wenn Sie keinen Zugang angefordert haben, ignorieren Sie diese E-Mail einfach – es wird dann kein Konto angelegt.')}`;
+    const html = this.generateEmailWrapper('Zugang zum Kundenportal', content, undefined, {
+      audience: 'customer', label: 'Kundenportal', preheader: 'Bitte bestätigen Sie Ihre E-Mail-Adresse',
+    });
+    const text = `Guten Tag ${name},\n\nSie haben einen Zugang zum Kundenportal von ramboeck.IT angefordert (${customerName}).\n\nZugang einrichten: ${url}\n\nDer Link ist 24 Stunden gültig. Wenn Sie keinen Zugang angefordert haben, ignorieren Sie diese E-Mail einfach.\n\nramboeck.IT · IT-Dienstleistungen & Consulting`;
+    const subject = 'Ihr Zugang zum Kundenportal – bitte bestätigen';
+    return this.sendEmail({ to, subject, html, text }, {
+      emailType: 'portal_registration', subject, recipientEmail: to, recipientName: name, organizationId,
+    });
+  }
+
+  /** Es gibt schon einen Zugang zu dieser Adresse: Hinweis statt zweitem Konto */
+  async sendPortalAlreadyRegisteredEmail(data: { to: string; name: string; loginUrl: string; organizationId: string }): Promise<boolean> {
+    const { to, name, loginUrl, organizationId } = data;
+    const content = `
+      ${this.emailIntro('Guten Tag,', 'für diese E-Mail-Adresse besteht bereits ein Zugang zu unserem Kundenportal.')}
+      <p style="margin: 0 0 6px 0; font-size: 15px; line-height: 24px; color: #374151;">Melden Sie sich einfach an. Falls Sie Ihr Passwort nicht mehr wissen, nutzen Sie auf der Anmeldeseite „Passwort vergessen“.</p>
+      ${this.emailButton('Zum Kundenportal', loginUrl)}
+      ${this.emailNote('Sie haben nichts angefordert? Dann können Sie diese E-Mail ignorieren.')}`;
+    const html = this.generateEmailWrapper('Zugang zum Kundenportal', content, undefined, {
+      audience: 'customer', label: 'Kundenportal', preheader: 'Sie haben bereits einen Zugang',
+    });
+    const text = `Guten Tag,\n\nfür diese E-Mail-Adresse besteht bereits ein Zugang zu unserem Kundenportal: ${loginUrl}\nFalls Sie Ihr Passwort nicht mehr wissen, nutzen Sie dort „Passwort vergessen“.\n\nramboeck.IT`;
+    const subject = 'Ihr Zugang zum Kundenportal';
+    return this.sendEmail({ to, subject, html, text }, {
+      emailType: 'portal_registration_existing', subject, recipientEmail: to, recipientName: name, organizationId,
+    });
+  }
+
+  /** Info ans Team: jemand hat sich selbst registriert */
+  async sendPortalSelfRegisteredNotice(data: { to: string; registrantName: string; registrantEmail: string; customerName: string; domain: string; organizationId: string }): Promise<boolean> {
+    const { to, registrantName, registrantEmail, customerName, domain, organizationId } = data;
+    const appUrl = (process.env.FRONTEND_URL || 'https://app.ramboeck.it').replace(/\/$/, '');
+    const content = `
+      ${this.emailIntro('Hallo,', 'eine Person hat sich selbst einen Zugang zum Kundenportal angelegt.')}
+      ${this.emailDetails([
+        ['Name', escapeHtml(registrantName)],
+        ['E-Mail', escapeHtml(registrantEmail)],
+        ['Kunde', escapeHtml(customerName)],
+        ['Freigegeben über', `@${escapeHtml(domain)}`],
+      ])}
+      ${this.emailCallout('Der Zugang sieht nur eigene Anfragen. Weitere Rechte (alle Anfragen der Firma, Rechnungen …) vergibst du beim Kunden unter „Portal-Zugänge“. Wer nicht dazugehört, lässt sich dort deaktivieren.', 'info')}`;
+    const html = this.generateEmailWrapper('Neuer Portal-Zugang', content, { text: 'In RamboFlow öffnen', url: `${appUrl}/crm/customers` }, {
+      audience: 'team', label: 'Kundenportal', preheader: `${registrantName} (${customerName}) hat sich registriert`,
+    });
+    const text = `Neuer Portal-Zugang per Selbstregistrierung:\n${registrantName} <${registrantEmail}>\nKunde: ${customerName} (über @${domain})\n\nDer Zugang sieht nur eigene Anfragen. Rechte unter Kunde → Portal-Zugänge.`;
+    const subject = `Neuer Portal-Zugang: ${registrantName} (${customerName})`;
+    return this.sendEmail({ to, subject, html, text }, {
+      emailType: 'portal_self_registered_notice', subject, recipientEmail: to, organizationId,
+    });
+  }
+
   /**
    * Resend portal invitation email
    */

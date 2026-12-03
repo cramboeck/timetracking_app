@@ -1,3 +1,5 @@
+import { syncContactForPortalUser } from '../services/portalContactSync';
+import { isFreemailDomain } from '../utils/freemail';
 import { Router } from 'express';
 import crypto from 'crypto';
 import { pool } from '../config/database';
@@ -757,54 +759,6 @@ router.get('/:customerId/contacts', authenticateToken, attachOrganization, async
     res.status(500).json({ error: 'Internal server error' });
   }
 });
-
-// CRM-5 „Eine Kontakt-Wahrheit": Jeder Portal-User bekommt automatisch
-// seinen customer_contacts-Eintrag (bzw. wird mit einem bestehenden per
-// E-Mail verknüpft) — vorher waren in den Settings angelegte Kontakte im
-// CRM unsichtbar, weil beide UIs auf getrennte Tabellen zeigten.
-async function syncContactForPortalUser(params: {
-  portalUserId: string;
-  customerId: string;
-  organizationId: string;
-  name: string;
-  email: string;
-  isPrimary: boolean;
-}): Promise<void> {
-  const { portalUserId, customerId, organizationId, name, email, isPrimary } = params;
-  try {
-    // Bestehenden Kontakt (gleiche Mail, gleicher Kunde) verknüpfen
-    const linked = await pool.query(
-      `UPDATE customer_contacts
-       SET portal_user_id = $1, updated_at = NOW()
-       WHERE customer_id = $2 AND portal_user_id IS NULL
-         AND email IS NOT NULL AND LOWER(email) = LOWER($3)
-         AND NOT EXISTS (SELECT 1 FROM customer_contacts WHERE portal_user_id = $1)
-       RETURNING id`,
-      [portalUserId, customerId, email]
-    );
-    if ((linked.rowCount || 0) > 0) return;
-
-    // Sonst neuen Kontakt anlegen (letztes Wort = Nachname, NOT NULL)
-    const trimmed = (name || '').trim();
-    const lastSpace = trimmed.lastIndexOf(' ');
-    const firstName = lastSpace > 0 ? trimmed.slice(0, lastSpace).trim() : null;
-    const lastName = (lastSpace > 0 ? trimmed.slice(lastSpace + 1) : trimmed) || email || 'Kontakt';
-
-    await pool.query(
-      `INSERT INTO customer_contacts (
-         id, organization_id, customer_id, first_name, last_name, email,
-         is_primary, portal_user_id, created_at, updated_at
-       )
-       SELECT gen_random_uuid()::text, $1, $2, $3, $4, $5, $6, $7, NOW(), NOW()
-       WHERE NOT EXISTS (SELECT 1 FROM customer_contacts WHERE portal_user_id = $7)`,
-      [organizationId, customerId, firstName, lastName, email, isPrimary, portalUserId]
-    );
-  } catch (error) {
-    // Best effort: ein fehlgeschlagener Kontakt-Sync darf das Anlegen des
-    // Portal-Zugangs nicht scheitern lassen
-    logger.error('Kontakt-Sync für Portal-User fehlgeschlagen:', error);
-  }
-}
 
 // POST /api/customers/:customerId/contacts - Create new portal contact (requires member role)
 router.post('/:customerId/contacts', authenticateToken, attachOrganization, requireOrgRole('member'), validate(createContactSchema), async (req: AuthRequest, res) => {
@@ -1620,6 +1574,43 @@ router.post('/:customerId/email-domains', authenticateToken, attachOrganization,
     });
   } catch (error) {
     logger.error('Add email domain error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// PATCH /api/customers/:customerId/email-domains/:domainId - Selbstregistrierung schalten (nur Admin)
+const emailDomainSelfRegSchema = z.object({ allowSelfRegistration: z.boolean() });
+router.patch('/:customerId/email-domains/:domainId', authenticateToken, attachOrganization, requireOrgRole('admin'), validate(emailDomainSelfRegSchema), async (req, res) => {
+  try {
+    const authReq = req as AuthRequest;
+    const organizationId = (req as unknown as OrganizationRequest).organization.id;
+    const { customerId, domainId } = req.params;
+    const { allowSelfRegistration } = req.body as z.infer<typeof emailDomainSelfRegSchema>;
+
+    const found = await pool.query(
+      `SELECT ced.domain FROM customer_email_domains ced
+         JOIN customers c ON c.id = ced.customer_id AND c.deleted_at IS NULL
+        WHERE ced.id = $1 AND ced.customer_id = $2 AND ced.organization_id = $3`,
+      [domainId, customerId, organizationId]
+    );
+    if (found.rows.length === 0) return res.status(404).json({ error: 'Domain nicht gefunden' });
+    const domain: string = found.rows[0].domain;
+    if (allowSelfRegistration && isFreemailDomain(domain)) {
+      return res.status(400).json({ error: `@${domain} ist ein öffentlicher Mail-Anbieter – dafür ist keine Selbstregistrierung möglich.` });
+    }
+
+    await pool.query(
+      'UPDATE customer_email_domains SET allow_self_registration = $1 WHERE id = $2 AND organization_id = $3',
+      [allowSelfRegistration, domainId, organizationId]
+    );
+    auditLog.log({
+      action: 'customer_domain.self_registration',
+      userId: authReq.user!.id,
+      details: JSON.stringify({ domain, allowSelfRegistration, customerId, organizationId }),
+    });
+    res.json({ success: true, data: { id: domainId, allowSelfRegistration } });
+  } catch (error) {
+    logger.error('Update email domain error:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

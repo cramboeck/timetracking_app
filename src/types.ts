@@ -532,6 +532,8 @@ export interface CustomerEmailDomain {
   organizationId: string;
   domain: string;
   isPrimary: boolean;
+  /** Mitarbeiter mit Adressen dieser Domain dürfen sich selbst einen Portal-Zugang anlegen */
+  allowSelfRegistration?: boolean;
   notes?: string;
   createdAt: string;
   createdByName?: string;

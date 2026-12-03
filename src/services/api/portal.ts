@@ -362,6 +362,41 @@ export const customerPortalApi = {
     return handleResponse(response);
   },
 
+  /** Selbstregistrierung: Bestätigungslink anfordern (Antwort ist immer gleich) */
+  registerRequest: async (email: string, name: string): Promise<{ success: boolean; message: string }> => {
+    const response = await fetch(`${API_BASE_URL}/customer-portal/register/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, name }),
+    });
+    return handleResponse(response);
+  },
+
+  /** Selbstregistrierung: Link aus der Mail prüfen (ungültig = valid:false mit Grund) */
+  registerVerify: async (token: string): Promise<{
+    valid: boolean;
+    email?: string;
+    name?: string;
+    customerName?: string;
+    error?: string;
+    alreadyRegistered?: boolean;
+  }> => {
+    const response = await fetch(`${API_BASE_URL}/customer-portal/register/verify?token=${encodeURIComponent(token)}`);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return { valid: false, error: body.error || 'Der Link ist ungültig oder abgelaufen.', alreadyRegistered: !!body.alreadyRegistered };
+    return body;
+  },
+
+  /** Selbstregistrierung: Passwort setzen = Zugang anlegen */
+  registerComplete: async (token: string, password: string): Promise<{ success: boolean; email: string }> => {
+    const response = await fetch(`${API_BASE_URL}/customer-portal/register/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, password }),
+    });
+    return handleResponse(response);
+  },
+
   verifyInvitation: async (token: string): Promise<{
     valid: boolean;
     email?: string;

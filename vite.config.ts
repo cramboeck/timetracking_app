@@ -60,7 +60,7 @@ export default defineConfig({
         // /l/<token> = QR-Etikett: immer frisch vom Server, nie aus dem Precache —
         // ein am alten Build klebender Service Worker kannte die Route nicht und
         // landete auf der Startseite (28.11.)
-        navigateFallbackDenylist: [/^\/api\//, /^\/l\//, /^\/feedback\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/l\//, /^\/feedback\//, /\/registrieren$/],
         runtimeCaching: [
           {
             // Never cache download URLs

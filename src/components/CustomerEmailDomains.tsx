@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, Plus, Globe, Trash2, Star, Info, Loader2 } from 'lucide-react';
+import { X, Plus, Globe, Trash2, Star, Info, Loader2, UserPlus } from 'lucide-react';
 import { Customer, CustomerEmailDomain } from '../types';
 import { customersApi } from '../services/api';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -106,6 +106,23 @@ export const CustomerEmailDomains = ({ isOpen, customer, onClose }: CustomerEmai
     }
   };
 
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const handleToggleSelfRegistration = async (domain: CustomerEmailDomain) => {
+    const next = !domain.allowSelfRegistration;
+    setTogglingId(domain.id);
+    try {
+      await customersApi.setEmailDomainSelfRegistration(customer.id, domain.id, next);
+      setDomains(prev => prev.map(d => d.id === domain.id ? { ...d, allowSelfRegistration: next } : d));
+      showToast(next
+        ? `Mitarbeiter mit @${domain.domain} können sich jetzt selbst registrieren`
+        : `Selbstregistrierung für @${domain.domain} ausgeschaltet`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Einstellung konnte nicht gespeichert werden', 'error');
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
   const handleDelete = async () => {
     if (!deleteDomain) return;
 
@@ -173,6 +190,12 @@ export const CustomerEmailDomains = ({ isOpen, customer, onClose }: CustomerEmai
                   E-Mails von diesen Domains werden automatisch diesem Kunden zugeordnet, wenn ein Ticket aus dem Support-Postfach erstellt wird.
                 </p>
               </div>
+              <div className="flex gap-2 mt-2">
+                <UserPlus className="w-5 h-5 text-accent-primary flex-shrink-0 mt-0.5" />
+                <p className="text-sm text-accent-dark dark:text-accent-primary">
+                  Mit „Selbstregistrierung“ können sich Mitarbeiter mit dieser Domain unter portal.ramboeck.it/registrieren selbst einen Zugang anlegen (Bestätigung per E-Mail, nur eigene Anfragen). Nur für Domains einschalten, die ausschließlich der Firma gehören.
+                </p>
+              </div>
             </div>
 
             {loading ? (
@@ -212,6 +235,21 @@ export const CustomerEmailDomains = ({ isOpen, customer, onClose }: CustomerEmai
                                 {domain.notes}
                               </p>
                             )}
+                            <label className="mt-1.5 inline-flex items-center gap-2 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                role="switch"
+                                checked={!!domain.allowSelfRegistration}
+                                disabled={togglingId === domain.id}
+                                onChange={() => handleToggleSelfRegistration(domain)}
+                                className="peer sr-only"
+                              />
+                              <span className="relative h-5 w-9 flex-shrink-0 rounded-full bg-gray-300 dark:bg-dark-300 transition-colors peer-checked:bg-green-500 peer-disabled:opacity-50 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4" />
+                              <span className="inline-flex items-center gap-1 text-xs text-gray-600 dark:text-dark-400">
+                                <UserPlus className="w-3.5 h-3.5" />
+                                Selbstregistrierung im Portal
+                              </span>
+                            </label>
                           </div>
                         </div>
                         <IconButton
