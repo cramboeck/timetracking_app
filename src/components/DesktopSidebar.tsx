@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { AppVersion } from './ui/AppVersion';
 import {
   Clock, CalendarClock,
   Ticket, Monitor, Bell, Wrench, Mail, ShieldAlert,
@@ -291,6 +292,7 @@ export const DesktopSidebar = ({
           {collapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
           {!collapsed && <span className="text-sm text-gray-400">Einklappen</span>}
         </button>
+        <AppVersion compact={collapsed} className={`mt-1 ${collapsed ? 'text-center' : 'px-3'}`} />
       </div>
     </aside>
   );

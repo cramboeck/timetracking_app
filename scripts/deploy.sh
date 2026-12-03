@@ -60,7 +60,10 @@ fi
 # Schritt 2: Container neu bauen und starten
 # -----------------------------------------------------------------------------
 print_info "Baue und starte Container (kann einige Minuten dauern)..."
-sudo docker compose -f docker-compose.production.yml --env-file .env.production up -d --build
+# Git-Stand als Versionsanzeige in die App (sudo setzt die Umgebung zurück → env)
+APP_VERSION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+print_info "Version: ${APP_VERSION}"
+sudo env APP_VERSION="${APP_VERSION}" docker compose -f docker-compose.production.yml --env-file .env.production up -d --build
 print_success "Container gebaut und gestartet"
 
 # nginx löst die upstream-Namen (frontend/backend) nur beim Start/Reload auf.

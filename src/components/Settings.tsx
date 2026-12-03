@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { AppVersion } from './ui/AppVersion';
 import { Plus, Edit2, Trash2, Users, FolderOpen, Palette, ListChecks, LogOut, Building, X, Users2, Shield, Bell, User as UserIcon, Clock, ChevronRight, ChevronDown, Check, FileDown, Key, Save, XCircle, Activity as ActivityIcon, UserCog, Ticket, Book, Server, Bot, Database, Cloud, Globe, Search, Mail, HardDrive, MoreVertical, Wallet, ShoppingCart, KeyRound } from 'lucide-react';
 import { Customer, Project, Activity, TimeEntry } from '../types';
 import { Modal } from './Modal';
@@ -1262,6 +1263,7 @@ export const Settings = ({
               >
                 Abmelden
               </Button>
+              <AppVersion className="mt-3 text-center" />
             </div>
           </div>
         )}

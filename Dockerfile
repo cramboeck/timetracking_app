@@ -22,6 +22,9 @@ COPY . .
 # Build arguments for environment variables
 ARG VITE_API_URL
 ENV VITE_API_URL=${VITE_API_URL}
+# Git-Stand für die Versionsanzeige (.git ist nicht im Build-Kontext)
+ARG APP_VERSION
+ENV APP_VERSION=${APP_VERSION}
 
 # Build the application
 RUN npm run build
