@@ -68,8 +68,13 @@ export default defineConfig({
             handler: 'NetworkOnly',
           },
           {
-            // Don't cache other API calls
-            urlPattern: /\/api\//,
+            // Andere API-Aufrufe kurz zwischenspeichern — aber NIE die
+            // SSE-Verbindung (/api/sse/): NetworkFirst versucht, die endlose
+            // Antwort in den Cache zu schreiben, das Ereignis endet nie, und
+            // ein neuer Service Worker kann nicht übernehmen („Jetzt
+            // aktualisieren" blieb wirkungslos, 03.12.). Ohne passende Route
+            // lässt der Service Worker die Anfrage direkt ans Netz.
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/sse/'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',

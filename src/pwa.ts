@@ -6,7 +6,8 @@ import { registerSW } from 'virtual:pwa-register';
  * zeigt dann „Neue Version verfügbar" mit Reload-Button. Vorher (autoUpdate)
  * liefen offene PWA-Tabs nach Deploys tagelang auf dem alten Build weiter.
  */
-export const SW_NEED_REFRESH_EVENT = 'rbf-sw-need-refresh';
+import { SW_NEED_REFRESH_EVENT, SW_UPDATING_EVENT } from './pwaEvents';
+export { SW_NEED_REFRESH_EVENT, SW_UPDATING_EVENT };
 
 export function setupPwaUpdates(): void {
   const updateSW = registerSW({
@@ -39,8 +40,18 @@ export function setupPwaUpdates(): void {
                 window.location.reload();
               };
               navigator.serviceWorker?.addEventListener('controllerchange', reload);
-              setTimeout(reload, 3000);
-              Promise.resolve(updateSW(true)).catch(reload);
+              // Offene SSE-Verbindung blockiert sonst den Wechsel, solange
+              // ein älterer Service Worker sie noch abfängt
+              window.dispatchEvent(new Event(SW_UPDATING_EVENT));
+              setTimeout(() => {
+                Promise.resolve(updateSW(true)).catch(reload);
+                // Zusätzlich direkt an den wartenden Worker (Referenz in
+                // workbox-window kann veraltet sein, z.B. nach weiterem Deploy)
+                navigator.serviceWorker?.getRegistration()
+                  .then(reg => reg?.waiting?.postMessage({ type: 'SKIP_WAITING' }))
+                  .catch(() => {});
+              }, 150);
+              setTimeout(reload, 4000);
             },
           },
         })

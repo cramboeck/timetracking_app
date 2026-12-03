@@ -9,6 +9,7 @@ import { useEffect, useRef, useCallback, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../contexts/AuthContext';
 import { getAuthToken } from '../services/api/base';
+import { SW_UPDATING_EVENT } from '../pwaEvents';
 
 export type SSEEventType =
   | 'ninja_alert'
@@ -167,6 +168,14 @@ export function useSSE(options: UseSSEOptions = {}) {
 
     return cleanup;
   }, [enabled, isAuthenticated, connect, cleanup]);
+
+  // App-Update: Verbindung schließen und NICHT neu aufbauen — die Seite lädt
+  // gleich neu. Eine offene Verbindung hält sonst den alten Service Worker fest.
+  useEffect(() => {
+    const onUpdating = () => cleanup();
+    window.addEventListener(SW_UPDATING_EVENT, onUpdating);
+    return () => window.removeEventListener(SW_UPDATING_EVENT, onUpdating);
+  }, [cleanup]);
 
   // Manual reconnect function
   const reconnect = useCallback(() => {
