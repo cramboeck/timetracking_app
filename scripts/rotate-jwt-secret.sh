@@ -9,9 +9,10 @@
 #   2. Neuer Zufallswert (openssl, 64 Byte) ersetzt JWT_SECRET
 #   3. Backend wird mit der neuen Konfiguration neu erstellt + Health-Check
 #
-# Folgen: Alle müssen sich in App UND Portal neu anmelden (alte Anmeldungen
-# und Refresh-Tokens werden ungültig). Offene Links aus Mails zu Kunden-
-# bewertung und Portal-Registrierung funktionieren nicht mehr.
+# Folgen: App-Nutzer merken nichts (die App holt sich per Refresh-Token, der
+# in der Datenbank liegt, still einen neuen Zugang). Portal-Kunden müssen sich
+# neu anmelden. Offene Links aus Mails zu Kundenbewertung und Portal-
+# Registrierung funktionieren nicht mehr, laufende MFA-Anmeldungen neu starten.
 # NICHT betroffen: API-Zugänge (rbf_…, MCP), Passwort-Reset- und
 # Einladungslinks, gespeicherte Daten — nichts ist mit dem Secret verschlüsselt.
 set -euo pipefail
@@ -28,7 +29,7 @@ fi
 [ -w "$ENV_FILE" ] || { echo "$ENV_FILE ist nicht beschreibbar: sudo chown $(whoami) $ENV_FILE" >&2; exit 1; }
 command -v openssl >/dev/null || { echo "openssl fehlt." >&2; exit 1; }
 
-echo "JWT_SECRET wird neu erzeugt. Danach müssen sich ALLE in App und Portal neu anmelden."
+echo "JWT_SECRET wird neu erzeugt. App-Nutzer bleiben angemeldet, Portal-Kunden müssen sich neu anmelden."
 read -r -p "Fortfahren? (ja/nein) " answer
 [ "$answer" = "ja" ] || { echo "Abgebrochen."; exit 0; }
 

@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
+import { verifyToken } from '../utils/jwtTokens';
 import crypto from 'crypto';
 import { query } from '../config/database';
 import { TokenRateLimiter, checkApiTokenAccess, isWriteScope, normalizeApiPath } from '../utils/apiTokenPolicy';
@@ -125,11 +125,11 @@ export function authenticateToken(req: AuthRequest, res: Response, next: NextFun
       console.error('AUTH ERROR: JWT_SECRET not configured');
       return res.status(500).json({ error: 'Server configuration error' });
     }
-    const decoded = jwt.verify(token, process.env.JWT_SECRET) as {
+    const decoded = verifyToken<{
       userId?: string;
       type?: string;
       mfaPending?: boolean;
-    };
+    }>('app', token);
     // Nur reine App-Session-Tokens ({userId}) sind hier gültig:
     // - Portal-Tokens (type: 'customer_portal') tragen die App-User-ID des
     //   Dienstleisters — ohne diesen Check könnte ein Portal-Kunde als
@@ -144,8 +144,11 @@ export function authenticateToken(req: AuthRequest, res: Response, next: NextFun
     req.user = { id: decoded.userId };
     next();
   } catch (error: any) {
-    console.error('AUTH ERROR:', error.name, error.message, 'Token prefix:', token?.substring(0, 20));
-    return res.status(403).json({ error: 'Invalid token' });
+    console.error('AUTH ERROR:', error.name, error.message);
+    // 401 (nicht 403): abgelaufen, falsche Signatur oder falsche Token-Art
+    // heißt „nicht angemeldet“ — der Client erneuert dann still per
+    // Refresh-Token (z. B. nach Secret-Rotation oder Token-Umstellung).
+    return res.status(401).json({ error: 'Invalid token' });
   }
 }
 

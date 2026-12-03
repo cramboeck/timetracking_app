@@ -22,6 +22,7 @@
 import { Router, Response } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import { signToken } from '../utils/jwtTokens';
 import { z } from 'zod';
 import { pool } from '../config/database';
 import { AuthRequest } from '../middleware/auth';
@@ -170,7 +171,7 @@ router.get('/callback', async (req: AuthRequest, res: Response) => {
     }
     const user = userResult.rows[0];
 
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET!, { expiresIn: ACCESS_TOKEN_TTL });
+    const token = signToken('app', { userId: user.id }, ACCESS_TOKEN_TTL);
     const refresh = await refreshTokenService.create(user.id, {
       userAgent: req.headers['user-agent'] as string | undefined,
       ipAddress: req.ip || undefined,

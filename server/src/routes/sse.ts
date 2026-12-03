@@ -11,7 +11,7 @@
  */
 
 import express, { Response } from 'express';
-import jwt from 'jsonwebtoken';
+import { verifyToken } from '../utils/jwtTokens';
 import { pool } from '../config/database';
 import { logger } from '../utils/logger';
 import { authenticate } from '../middleware/auth';
@@ -171,12 +171,12 @@ router.get('/events', async (req, res) => {
       logger.error('[SSE] JWT_SECRET not configured');
       return res.status(500).json({ success: false, error: 'Server configuration error' });
     }
-    const decoded = jwt.verify(token, process.env.JWT_SECRET) as {
+    const decoded = verifyToken<{
       userId?: string;
       type?: string;
       mfaPending?: boolean;
       exp?: number;
-    };
+    }>('app', token);
     // Nur reine App-Session-Tokens (kein Portal-/mfaPending-Token)
     if (decoded.type || decoded.mfaPending || !decoded.userId) {
       return res.status(401).json({ success: false, error: 'Invalid token' });

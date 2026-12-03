@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { escapeHtml } from '../utils/escapeHtml';
 import { hashToken } from '../utils/tokenHash';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import { signToken, verifyToken } from '../utils/jwtTokens';
 import path from 'path';
 import fs from 'fs';
 import { pool } from '../config/database';
@@ -276,10 +276,10 @@ router.post('/login', authLimiter, async (req, res) => {
         // Skip MFA for trusted device - continue with login
       } else {
         // Generate a temporary token for MFA verification
-        const mfaToken = jwt.sign(
+        const mfaToken = signToken(
+          'portal-mfa',
           { contactId: contact.id, customerId: contact.customer_id, userId: contact.user_id, mfaPending: true },
-          process.env.JWT_SECRET!,
-          { expiresIn: '5m' }
+          '5m'
         );
 
         logger.info(`🔐 Portal MFA required for contact "${contact.email}"`);
@@ -303,15 +303,15 @@ router.post('/login', authLimiter, async (req, res) => {
     await pool.query('UPDATE customer_contacts SET last_login = NOW() WHERE id = $1', [contact.id]);
 
     // Generate token with type identifier
-    const token = jwt.sign(
+    const token = signToken(
+      'portal',
       {
         contactId: contact.id,
         customerId: contact.customer_id,
         userId: contact.user_id, // The service provider's user ID
         type: 'customer_portal',
       },
-      process.env.JWT_SECRET!,
-      { expiresIn: '7d' }
+      '7d'
     );
 
     // Get permissions from customer_portal_users (single source of truth)
@@ -2390,12 +2390,12 @@ router.post('/mfa/verify', authLimiter, async (req, res) => {
     // Verify the MFA token
     let decoded;
     try {
-      decoded = jwt.verify(mfaToken, process.env.JWT_SECRET!) as {
+      decoded = verifyToken<{
         contactId: string;
         customerId: string;
         userId: string;
         mfaPending: boolean;
-      };
+      }>('portal-mfa', mfaToken);
     } catch {
       return res.status(401).json({ error: 'MFA session expired. Please login again.' });
     }
@@ -2460,15 +2460,15 @@ router.post('/mfa/verify', authLimiter, async (req, res) => {
     }
 
     // Generate full session token
-    const token = jwt.sign(
+    const token = signToken(
+      'portal',
       {
         contactId: contact.id,
         customerId: contact.customer_id,
         userId: decoded.userId,
         type: 'customer_portal',
       },
-      process.env.JWT_SECRET!,
-      { expiresIn: '7d' }
+      '7d'
     );
 
     res.json({

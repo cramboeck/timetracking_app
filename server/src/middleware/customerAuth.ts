@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
+import { verifyToken } from '../utils/jwtTokens';
 
 export interface CustomerAuthRequest extends Request {
   contactId?: string;
@@ -23,11 +23,11 @@ export function authenticateCustomerToken(req: CustomerAuthRequest, res: Respons
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET!) as {
+    const decoded = verifyToken<{
       contactId: string;
       customerId: string;
       type: string;
-    };
+    }>('portal', token);
 
     // Verify this is a customer portal token
     if (decoded.type !== 'customer_portal') {
@@ -38,6 +38,7 @@ export function authenticateCustomerToken(req: CustomerAuthRequest, res: Respons
     req.customerId = decoded.customerId;
     next();
   } catch (error) {
-    return res.status(403).json({ error: 'Invalid token' });
+    // 401: Portal zeigt dann „Sitzung abgelaufen – bitte neu anmelden“
+    return res.status(401).json({ error: 'Invalid token' });
   }
 }

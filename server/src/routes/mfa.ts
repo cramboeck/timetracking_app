@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { authenticator } from 'otplib';
 import * as QRCode from 'qrcode';
 import { pool } from '../config/database';
-import jwt from 'jsonwebtoken';
+import { signToken, verifyToken } from '../utils/jwtTokens';
 import { refreshTokenService } from '../services/refreshTokenService';
 import { auditLog } from '../services/auditLog';
 import { securityService } from '../services/securityService';
@@ -200,7 +200,7 @@ async function getUserFromToken(req: any): Promise<any | null> {
   if (!token) return null;
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET!) as any;
+    const decoded = verifyToken<{ userId?: string; type?: string; mfaPending?: boolean }>('app', token);
     // Nur reine App-Session-Tokens: Portal-Tokens (type) tragen die User-ID
     // des Dienstleisters, mfaPending-Tokens sind noch keine Session — beide
     // dürfen hier keine MFA-Verwaltung (Secrets, Recovery-Codes) erreichen.
@@ -430,7 +430,7 @@ router.post('/verify', validate(verifyMfaSchema), async (req, res) => {
     // Verify the temporary MFA token
     let decoded: any;
     try {
-      decoded = jwt.verify(mfaToken, process.env.JWT_SECRET!) as any;
+      decoded = verifyToken<{ userId: string; mfaPending?: boolean }>('app-mfa', mfaToken);
     } catch {
       return res.status(401).json({ error: 'Invalid or expired MFA token' });
     }
@@ -567,7 +567,7 @@ router.post('/verify', validate(verifyMfaSchema), async (req, res) => {
     });
 
     // Generate access token (short-lived) + refresh token (long-lived)
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET!, { expiresIn: '1h' });
+    const token = signToken('app', { userId: user.id }, '1h');
     const refresh = await refreshTokenService.create(user.id, {
       userAgent,
       ipAddress: clientIP,

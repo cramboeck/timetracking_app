@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import { signToken } from '../utils/jwtTokens';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { pool } from '../config/database';
@@ -209,7 +209,7 @@ router.post('/register', authLimiter, validate(registerSchema), async (req, res)
     });
 
     // Generate access token (short-lived) + refresh token (long-lived)
-    const token = jwt.sign({ userId }, process.env.JWT_SECRET!, { expiresIn: ACCESS_TOKEN_TTL });
+    const token = signToken('app', { userId }, ACCESS_TOKEN_TTL);
     const refresh = await refreshTokenService.create(userId, deviceInfoFromReq(req));
 
     res.json({
@@ -283,11 +283,7 @@ router.post('/login', authLimiter, validate(loginSchema), async (req, res) => {
         // Skip MFA for trusted device - continue with login
       } else {
         // Generate a temporary token for MFA verification (short-lived)
-        const mfaToken = jwt.sign(
-          { userId: user.id, mfaPending: true },
-          process.env.JWT_SECRET!,
-          { expiresIn: '5m' } // 5 minutes to complete MFA
-        );
+        const mfaToken = signToken('app-mfa', { userId: user.id, mfaPending: true }, '5m'); // 5 Minuten für MFA
 
         console.log(`🔐 MFA required for user "${user.username}"`);
 
@@ -328,7 +324,7 @@ router.post('/login', authLimiter, validate(loginSchema), async (req, res) => {
     });
 
     // Generate access token (short-lived) + refresh token (long-lived)
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET!, { expiresIn: ACCESS_TOKEN_TTL });
+    const token = signToken('app', { userId: user.id }, ACCESS_TOKEN_TTL);
     const refresh = await refreshTokenService.create(user.id, deviceInfoFromReq(req));
 
     res.json({
@@ -365,11 +361,7 @@ router.post('/refresh', refreshLimiter, validate(refreshSchema), async (req, res
       return res.status(401).json({ error: 'Invalid or expired refresh token' });
     }
 
-    const accessToken = jwt.sign(
-      { userId: result.userId },
-      process.env.JWT_SECRET!,
-      { expiresIn: ACCESS_TOKEN_TTL }
-    );
+    const accessToken = signToken('app', { userId: result.userId }, ACCESS_TOKEN_TTL);
 
     res.json({
       success: true,
