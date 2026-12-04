@@ -11,6 +11,7 @@ import { attachOrganization, requireOrgRole, type OrganizationRequest } from '..
 import { resolveIntegrationOwner } from '../services/integrationOwner';
 import { billingAccess, BUSINESS_PACKAGE_MISSING } from '../services/billingAccess';
 import { FINANCE_ROLES_SQL } from '../utils/orgRoles';
+import { isRetroactive, logRetroChange } from './entries';
 import { query } from '../config/database';
 import * as sevdeskService from '../services/sevdeskService';
 import * as aiService from '../services/aiService';
@@ -868,6 +869,54 @@ router.post('/create-export', authenticateToken, attachOrganization, requireOrgR
   } catch (error: any) {
     console.error('Create export error:', error);
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/sevdesk/entries/billable — Leistungen nachträglich (nicht) abrechenbar
+// stellen, z.B. direkt im Rechnungsdialog. Nur offene (noch nicht abgerechnete)
+// Einträge von Kunden der Organisation; Änderungen in abgeschlossenen Monaten
+// landen im Nachtrags-Protokoll.
+const setBillableSchema = z.object({
+  entryIds: z.array(z.string().min(1).max(100)).min(1).max(500),
+  billable: z.boolean(),
+});
+router.post('/entries/billable', authenticateToken, attachOrganization, requireOrgRole('finance'), requireBillingFeature, validate(setBillableSchema), async (req: AuthRequest, res: Response) => {
+  try {
+    const ownerId = await sevdeskOwnerId(req);
+    const org = (req as unknown as OrganizationRequest).organization;
+    const { entryIds, billable } = req.body as z.infer<typeof setBillableSchema>;
+    const found = await query(
+      `SELECT te.id, te.start_time, te.end_time, te.duration, te.description, te.project_id,
+              te.activity_id, te.ticket_id, te.is_billable, te.entry_scope, te.internal_category
+         FROM time_entries te
+         JOIN projects p ON p.id = te.project_id
+         JOIN customers c ON c.id = p.customer_id
+        WHERE te.id = ANY($1) AND c.user_id = $2 AND te.invoice_export_id IS NULL`,
+      [entryIds, ownerId]
+    );
+    if (found.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Keine offenen Einträge gefunden (schon abgerechnet?)' });
+    }
+    const ids = found.rows.map(r => r.id as string);
+    await query('UPDATE time_entries SET is_billable = $1 WHERE id = ANY($2)', [billable, ids]);
+
+    const actor = await query('SELECT COALESCE(display_name, username) AS name FROM users WHERE id = $1', [req.user!.id]);
+    for (const row of found.rows) {
+      if (!isRetroactive(row.start_time)) continue;
+      const before = {
+        startTime: row.start_time, endTime: row.end_time, duration: row.duration, description: row.description,
+        projectId: row.project_id, activityId: row.activity_id, ticketId: row.ticket_id, isBillable: row.is_billable,
+        entryScope: row.entry_scope, internalCategory: row.internal_category,
+      };
+      void logRetroChange({
+        organizationId: org.id, entryId: row.id, actorId: req.user!.id, actorName: actor.rows[0]?.name ?? 'Unbekannt',
+        action: 'update', entryDate: row.start_time, before, after: { ...before, isBillable: billable },
+      });
+    }
+    res.json({ success: true, data: { updated: ids.length, entryIds: ids } });
+  } catch (error: any) {
+    console.error('Set billable error:', error);
+    res.status(500).json({ success: false, error: 'Abrechenbarkeit konnte nicht geändert werden' });
   }
 });
 

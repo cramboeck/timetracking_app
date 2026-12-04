@@ -874,6 +874,7 @@ const BillingTab = ({ onOpenCustomer }: { onOpenCustomer?: (customerId: string) 
             periodStart={startDate}
             periodEnd={endDate}
             onSuccess={handleInvoiceCreated}
+            onEntriesChanged={() => { void loadData(); }}
           />
         );
       })()}

@@ -350,7 +350,12 @@ export async function linkCustomerToSevdesk(
   );
 }
 
-// Get unbilled time entries for a customer
+// Offene Zeiten eines Kunden — von ALLEN Mitarbeitern (04.12.2026).
+// Vorher nur die des Daten-Eigentümers (te.user_id): Team-Zeiten standen in der
+// Abrechnungs-Übersicht, fielen beim Erstellen der Rechnung aber still heraus.
+// Gleiche Regeln wie getBillingSummary: Kunde des Daten-Eigentümers (Org-Scope),
+// nur abgeschlossene + abrechenbare Einträge, Zeitraum als Kalendertage (der
+// letzte Tag zählt mit — vorher fiel er bei 'YYYY-MM-DD' weg).
 export async function getUnbilledTimeEntries(
   userId: string,
   customerId: string,
@@ -362,13 +367,16 @@ export async function getUnbilledTimeEntries(
             t.ticket_number, t.title as ticket_title,
             p.name as project_name
      FROM time_entries te
+     JOIN projects p ON te.project_id = p.id
+     JOIN customers c ON c.id = p.customer_id
      LEFT JOIN tickets t ON te.ticket_id = t.id
-     LEFT JOIN projects p ON te.project_id = p.id
-     WHERE te.user_id = $1
-       AND p.customer_id = $2
+     WHERE c.user_id = $1
+       AND c.id = $2
        AND te.invoice_export_id IS NULL
-       AND te.start_time >= $3
-       AND te.start_time <= $4
+       AND te.end_time IS NOT NULL
+       AND te.is_billable = true
+       AND DATE(te.start_time) >= $3::date
+       AND DATE(te.start_time) <= $4::date
      ORDER BY te.start_time`,
     [userId, customerId, startDate, endDate]
   );

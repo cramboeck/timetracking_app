@@ -17,7 +17,7 @@ import {
 import { Button, IconButton } from './ui';
 import { sevdeskApi, BillingSummaryItem, PendingLineItem } from '../services/api';
 import { CustomerSevdeskLink } from './CustomerSevdeskLink';
-import { useToast } from '../contexts/UIContext';
+import { useToast, useUndoToast } from '../contexts/UIContext';
 import { useAuth } from '../contexts/AuthContext';
 
 /** YYYY-MM-DD in LOKALER Zeit — toISOString() rechnet in UTC und machte aus dem
@@ -50,6 +50,8 @@ interface InvoiceCreationDialogProps {
   periodStart: Date;
   periodEnd: Date;
   onSuccess: (invoiceNumber: string) => void;
+  /** Einträge wurden auf nicht abrechenbar gestellt — Übersicht neu laden */
+  onEntriesChanged?: () => void;
   /** Vorbelegung aus einem KI-Vorschlag (überschreibt nur die Standardtexte) */
   initialTexts?: { header?: string; headText?: string };
 }
@@ -61,9 +63,11 @@ export const InvoiceCreationDialog = ({
   periodStart,
   periodEnd,
   onSuccess,
+  onEntriesChanged,
   initialTexts,
 }: InvoiceCreationDialogProps) => {
   const showToast = useToast();
+  const showUndoToast = useUndoToast();
   // Rechnungsdatum (Standard heute) — wird an sevDesk übergeben
   const [invoiceDate, setInvoiceDate] = useState(() => toLocalYmd(new Date()));
   const [positions, setPositions] = useState<InvoicePosition[]>([]);
@@ -117,66 +121,117 @@ export const InvoiceCreationDialog = ({
     return `${body ? `${body}\n\n` : ''}Mit freundlichen Grüßen${signatureName ? `\n${signatureName}` : ''}`;
   };
 
-  // Group entries by project
-  useEffect(() => {
-    if (!isOpen || !customer) return;
+  // Positionen aus den Einträgen bauen (pro Projekt eine Position)
+  const buildPositions = (entries: BillingSummaryItem['entries']): InvoicePosition[] => {
+      const projectMap = new Map<string, InvoicePosition>();
+      const roundingInterval = customer.timeRoundingInterval || 15;
+      const reportFilename = generateReportFilename();
 
-    const projectMap = new Map<string, InvoicePosition>();
-    const roundingInterval = customer.timeRoundingInterval || 15;
-    const reportFilename = generateReportFilename();
+      entries.forEach(entry => {
+        const projectName = entry.projectName || 'Sonstige Arbeiten';
+        const existing = projectMap.get(projectName);
 
-    customer.entries.forEach(entry => {
-      const projectName = entry.projectName || 'Sonstige Arbeiten';
-      const existing = projectMap.get(projectName);
-
-      if (existing) {
-        existing.hours += entry.duration / 3600;
-        existing.entries.push({
-          id: entry.id,
-          description: entry.description,
-          duration: entry.duration,
-          ticketNumber: entry.ticketNumber,
-          ticketTitle: entry.ticketTitle,
-        });
-      } else {
-        projectMap.set(projectName, {
-          projectName,
-          hours: entry.duration / 3600,
-          roundedHours: 0,
-          amount: 0,
-          entries: [{
+        if (existing) {
+          existing.hours += entry.duration / 3600;
+          existing.entries.push({
             id: entry.id,
             description: entry.description,
             duration: entry.duration,
             ticketNumber: entry.ticketNumber,
             ticketTitle: entry.ticketTitle,
-          }],
-          title: `IT-Consulting - ${projectName}`,
-          // Kunden mit Positions-Template bekommen den Text serverseitig aus
-          // dem Template — der alte Standardtext stünde sonst doppelt drin
-          description: customer.hasPositionTemplate
-            ? ''
-            : `Tätigkeit: IT Consulting\n\nsiehe ${reportFilename}`,
-        });
+          });
+        } else {
+          projectMap.set(projectName, {
+            projectName,
+            hours: entry.duration / 3600,
+            roundedHours: 0,
+            amount: 0,
+            entries: [{
+              id: entry.id,
+              description: entry.description,
+              duration: entry.duration,
+              ticketNumber: entry.ticketNumber,
+              ticketTitle: entry.ticketTitle,
+            }],
+            title: `IT-Consulting - ${projectName}`,
+            // Kunden mit Positions-Template bekommen den Text serverseitig aus
+            // dem Template — der alte Standardtext stünde sonst doppelt drin
+            description: customer.hasPositionTemplate
+              ? ''
+              : `Tätigkeit: IT Consulting\n\nsiehe ${reportFilename}`,
+          });
+        }
+      });
+
+      // Calculate rounded hours and amounts
+      const hourlyRate = customer.hourlyRate || 95;
+      const positionsArray = Array.from(projectMap.values()).map(pos => {
+        // Round each entry individually then sum
+        const roundedSeconds = pos.entries.reduce((sum, e) => {
+          const intervalSeconds = roundingInterval * 60;
+          return sum + Math.ceil(e.duration / intervalSeconds) * intervalSeconds;
+        }, 0);
+        pos.roundedHours = Math.round((roundedSeconds / 3600) * 100) / 100;
+        pos.amount = Math.round(pos.roundedHours * hourlyRate * 100) / 100;
+        return pos;
+      });
+
+      // Sort by hours descending
+      positionsArray.sort((a, b) => b.hours - a.hours);
+    return positionsArray;
+  };
+
+  // „Nicht abrechnen“: Einträge, die im Dialog herausgenommen wurden (dauerhaft
+  // is_billable=false am Server) — erscheinen nicht auf der Rechnung
+  const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set());
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [entriesChanged, setEntriesChanged] = useState(false);
+  const activeEntries = useMemo(
+    () => (customer?.entries ?? []).filter(e => !excludedIds.has(e.id)),
+    [customer, excludedIds]
+  );
+  useEffect(() => { setExcludedIds(new Set()); setEntriesChanged(false); }, [customer]);
+  // Bei Änderungen der Auswahl nur Zahlen neu rechnen — bearbeitete Titel/Texte bleiben
+  useEffect(() => {
+    if (!isOpen || !customer || excludedIds.size === 0 && !entriesChanged) return;
+    const fresh = buildPositions(activeEntries);
+    setPositions(prev => fresh.map(p => {
+      const old = prev.find(o => o.projectName === p.projectName);
+      return old ? { ...p, title: old.title, description: old.description } : p;
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeEntries]);
+
+  const setEntryBillable = async (entryId: string, billable: boolean) => {
+    setTogglingId(entryId);
+    try {
+      await sevdeskApi.setEntriesBillable([entryId], billable);
+      setEntriesChanged(true);
+      setExcludedIds(prev => {
+        const next = new Set(prev);
+        if (billable) next.delete(entryId); else next.add(entryId);
+        return next;
+      });
+      if (!billable) {
+        showUndoToast('Leistung als nicht abrechenbar markiert – kommt nicht auf die Rechnung', () => { void setEntryBillable(entryId, true); });
       }
-    });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Konnte nicht geändert werden', 'error');
+    } finally {
+      setTogglingId(null);
+    }
+  };
 
-    // Calculate rounded hours and amounts
-    const hourlyRate = customer.hourlyRate || 95;
-    const positionsArray = Array.from(projectMap.values()).map(pos => {
-      // Round each entry individually then sum
-      const roundedSeconds = pos.entries.reduce((sum, e) => {
-        const intervalSeconds = roundingInterval * 60;
-        return sum + Math.ceil(e.duration / intervalSeconds) * intervalSeconds;
-      }, 0);
-      pos.roundedHours = Math.round((roundedSeconds / 3600) * 100) / 100;
-      pos.amount = Math.round(pos.roundedHours * hourlyRate * 100) / 100;
-      return pos;
-    });
+  const closeDialog = () => {
+    onClose();
+    if (entriesChanged) onEntriesChanged?.();
+  };
 
-    // Sort by hours descending
-    positionsArray.sort((a, b) => b.hours - a.hours);
+  // Group entries by project
+  useEffect(() => {
+    if (!isOpen || !customer) return;
 
+    const positionsArray = buildPositions(customer.entries.filter(e => !excludedIds.has(e.id)));
     setPositions(positionsArray);
 
     // Set default header
@@ -297,7 +352,7 @@ export const InvoiceCreationDialog = ({
         sevdeskContactId: customer.sevdeskCustomerId || undefined,
         periodStart: toLocalYmd(periodStart),
         periodEnd: toLocalYmd(periodEnd),
-        entries: customer.entries.map(e => ({
+        entries: activeEntries.map(e => ({
           description: e.description,
           hours: e.duration / 3600,
           projectName: e.projectName,
@@ -339,7 +394,7 @@ export const InvoiceCreationDialog = ({
 
     setIsCreating(true);
     try {
-      const entryIds = customer.entries.map(e => e.id);
+      const entryIds = activeEntries.map(e => e.id);
       const hourlyRate = customer.hourlyRate || 95;
 
       // Build positions array with header position first (quantity 0 = bold header in sevDesk)
@@ -515,7 +570,7 @@ export const InvoiceCreationDialog = ({
           </div>
           <IconButton
             icon={<X size={20} />}
-            onClick={onClose}
+            onClick={closeDialog}
             size="lg"
           />
         </div>
@@ -735,6 +790,26 @@ export const InvoiceCreationDialog = ({
               <Clock size={18} />
               Positionen ({positions.length} Projekte)
             </h3>
+            {excludedIds.size > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 px-3 py-2 text-sm text-amber-800 dark:text-amber-300" data-testid="excluded-hint">
+                <span>{excludedIds.size} Leistung{excludedIds.size === 1 ? '' : 'en'} als nicht abrechenbar markiert – nicht auf dieser Rechnung.</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ids = Array.from(excludedIds);
+                    try {
+                      await sevdeskApi.setEntriesBillable(ids, true);
+                      setExcludedIds(new Set());
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Konnte nicht geändert werden', 'error');
+                    }
+                  }}
+                  className="font-medium underline hover:no-underline"
+                >
+                  Alle wieder abrechnen
+                </button>
+              </div>
+            )}
 
             <div className="space-y-3">
               {positions.map((position, index) => (
@@ -795,16 +870,26 @@ export const InvoiceCreationDialog = ({
 
                       <div className="text-sm text-gray-500">
                         <p className="font-medium mb-2">Enthaltene Einträge:</p>
-                        <ul className="space-y-1 max-h-32 overflow-y-auto">
+                        <ul className="space-y-1 max-h-48 overflow-y-auto">
                           {position.entries.map((entry, entryIdx) => (
-                            <li key={entryIdx} className="flex justify-between">
+                            <li key={entryIdx} className="flex items-center justify-between gap-2" data-testid="invoice-entry">
                               <span className="truncate flex-1">
                                 {entry.ticketNumber && <span className="text-orange-600">{entry.ticketNumber}: </span>}
                                 {entry.description || 'Keine Beschreibung'}
                               </span>
-                              <span className="ml-2 whitespace-nowrap">
+                              <span className="whitespace-nowrap">
                                 {formatHours(entry.duration / 3600)}
                               </span>
+                              <button
+                                type="button"
+                                onClick={() => setEntryBillable(entry.id, false)}
+                                disabled={togglingId === entry.id}
+                                title="Leistung nicht abrechnen (wird als nicht abrechenbar markiert)"
+                                className="flex-shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-gray-500 dark:text-dark-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50"
+                              >
+                                {togglingId === entry.id ? <Loader2 size={12} className="animate-spin" /> : <X size={12} />}
+                                <span className="hidden sm:inline">Nicht abrechnen</span>
+                              </button>
                             </li>
                           ))}
                         </ul>
@@ -989,7 +1074,7 @@ export const InvoiceCreationDialog = ({
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:gap-3">
               <div className="flex gap-2 sm:gap-3">
                 <Button
-                  onClick={onClose}
+                  onClick={closeDialog}
                   variant="secondary"
                   className="flex-1 sm:flex-none"
                 >

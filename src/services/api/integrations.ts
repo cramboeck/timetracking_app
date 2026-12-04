@@ -219,6 +219,10 @@ export interface InvoiceExport {
 
 // sevDesk API
 export const sevdeskApi = {
+  /** Leistungen nachträglich (nicht) abrechenbar stellen — z.B. im Rechnungsdialog */
+  setEntriesBillable: async (entryIds: string[], billable: boolean): Promise<{ success: boolean; data: { updated: number; entryIds: string[] } }> => {
+    return authFetch('/sevdesk/entries/billable', { method: 'POST', body: JSON.stringify({ entryIds, billable }) });
+  },
   getFeatureStatus: async (): Promise<{ success: boolean; data: { billingEnabled: boolean; billingBlockedReason?: 'org_disabled' | 'package_missing' | null; ninjaRmmEnabled: boolean } }> => {
     return authFetch('/sevdesk/feature-status');
   },
